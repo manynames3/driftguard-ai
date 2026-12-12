@@ -9,7 +9,7 @@ This backend is designed for a near-zero-idle-cost public demo:
 - DynamoDB stores compact run history with TTL.
 - Route throttling, two concurrent validation leases, a daily quota and optional budget alerts.
 
-The public API accepts only the three fixed scenarios: `s3`, `security-group`, and `rds`.
+The public API accepts only six fixed scenarios: `s3`, `security-group`, `rds`, `reconcile`, `correction` and `replacement`. The last three use synthetic plan data. Reconciliation and replacement return `decision_only` without validation. Correction permits two 30-second validation attempts within the 90-second worker timeout. The first must fail on the fixture's missing variable. No user-supplied plan or source reaches this service.
 It uses deterministic mock LLM output. The image build initializes the shared
 provider requirements. Lambda matches the exact HCL digest, unpacks the provider
 once per worker, reuses the lock file and runs a fresh `terraform validate` per job.
@@ -80,7 +80,7 @@ expires after ten minutes; database deletion is asynchronous.
 The public gateway rejects PR creation even with an admin key. The following
 only applies to a separately managed, private invocation of
 `lambda_function.handler`, not the public stack. Use a test repository with
-draft PR support and a new file path. Existing files block the run.
+draft PR support and a new file path for standalone proposals. Existing files block standalone writes. Keep plan fixtures dry-run only; the correction fixture targets a matching main.tf.
 
 1. Store an admin key:
 
@@ -114,7 +114,7 @@ draft PR support and a new file path. Existing files block the run.
 - CloudWatch log retention is 3 days.
 - API Gateway targets one request per second with a burst of three. Conditional DynamoDB leases allow two validation jobs and 100 attempts per UTC day. Leases expire after 130 seconds if a worker dies. Requests above capacity receive HTTP 429.
 - The example omits reserved concurrency for low-quota accounts. The template defaults to two reserved executions if the override is omitted. Worker leases limit validation work, not total Lambda invocations.
-- The gateway has a 15-second timeout. The worker has 90 seconds, including a 45-second Terraform deadline. Neither uses provisioned concurrency.
+- The gateway has a 15-second timeout. The worker has 90 seconds, including up to 30 seconds per Terraform validation. Neither uses provisioned concurrency.
 - The optional budget sends alerts at 20%, 60%, and 100% of the `$5/month` default.
 
 Add `BudgetEmail=you@example.com MonthlyBudgetLimit=5` only if an additional account-level alert is needed. Budget alerts do not enforce a spending ceiling. Traffic, container image storage,

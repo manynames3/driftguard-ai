@@ -22,6 +22,7 @@
 
   function simulatedRun(key) {
     const scenario = getScenario(key);
+    if (scenario.plan) throw new Error("Plan decisions cannot be simulated.");
     const validation = "SIMULATED EXAMPLE - Terraform was not executed in this browser.\n\nExpected output from a successful validate run:\nSuccess! The configuration is valid.";
     const policy = "SIMULATED EXAMPLE - policy checks were not executed.\nThe fixed fixture illustrates a passing built-in policy result.";
     return {
@@ -38,20 +39,46 @@
     };
   }
 
+  function checkDecision(key, decision) {
+    const expected = { reconcile: "reconcile", replacement: "block", correction: "patch" }[key];
+    if (!expected) return;
+    if (decision?.strategy !== expected || decision.address !== getScenario(key).address ||
+        !decision.reason?.trim() || !Array.isArray(decision.failed_checks) ||
+        (expected === "patch" ? (!decision.patch?.startsWith("--- a/main.tf") ||
+          decision.failed_checks.length !== 1 || !decision.failed_checks[0].includes("missing_control")) :
+          (decision.patch || decision.failed_checks.length))) {
+      throw new Error("Decision evidence does not match this fixture.");
+    }
+  }
+
   function recordedRun(key) {
     const scenario = getScenario(key);
     const archive = window.DRIFTGUARD_RECORDINGS;
     const record = archive?.scenarios?.[key];
-    if (!record || record.hcl !== scenario.terraform_hcl.trim() ||
-        !record.preview?.includes(scenario.impact_summary) || !record.preview.includes(scenario.reason_for_fix) ||
-        !record.preview.includes(scenario.triage_reason) || !record.validation?.includes("terraform validate") ||
+    checkDecision(key, record?.decision);
+    if (scenario.plan && !scenario.terraform_hcl) {
+      if (!archive.recorded_at || record.hcl || record.preview || record.validation) throw new Error("Inconsistent recording.");
+      return {
+        mode: recordedMode, status: "decision_only", decision: record.decision,
+        source: "Recorded local decision / " + archive.recorded_at.slice(0, 10) + " UTC",
+        scenario: { key, title: scenario.title },
+        terraform: { is_valid: false, hcl: "", validation_output: "" },
+        policy: { is_compliant: false, output: "" },
+        pull_request: { created: false, url: "", preview_body: "" },
+      };
+    }
+    if (!record || record.hcl?.trim() !== scenario.terraform_hcl.trim() ||
+        !record.preview?.includes(scenario.impact_summary) ||
+        !(scenario.plan ? record.preview.includes(record.decision.reason) :
+          record.preview.includes(scenario.reason_for_fix) && record.preview.includes(scenario.triage_reason)) ||
+        !record.validation?.includes("terraform validate") ||
         !record.policy || !archive.recorded_at || !archive.terraform_version) {
       throw new Error("The recorded evidence is missing or does not match this fixture.");
     }
     const source = "Recorded local dry run / Terraform " + archive.terraform_version +
       " / " + archive.recorded_at.slice(0, 10) + " UTC";
     return {
-      mode: recordedMode, status: "recorded_preview", source, sha256: record.sha256,
+      mode: recordedMode, status: "recorded_preview", source, sha256: record.sha256, decision: record.decision,
       scenario: { key, title: scenario.title },
       triage: { category: scenario.triage_category, severity: scenario.severity, reason: scenario.triage_reason },
       impact_summary: scenario.impact_summary,
@@ -65,13 +92,22 @@
     const fixture = getScenario(run.scenario.key);
     const detail = fixture.aws_event.detail;
     const changes = Object.keys(detail.expected).filter(k => detail.expected[k] !== detail.actual[k]);
-    return [
+    const header = [
       "# " + fixture.title,
-      run.source || (run.mode === previewMode ? "Simulation only. Terraform was not executed." : "Live validation / " + run.run_id),
+      run.source || (run.mode === previewMode ? "Simulation only. Terraform was not executed." : "Live run / " + run.run_id),
       "Synthetic event and fixed model responses. No PR or apply. Review resource addresses, state and a plan.",
       "## Observed vs expected",
       changes.map(k => "- " + k + ": " + detail.actual[k] + " -> " + detail.expected[k]).join("\n"),
-      "## Proposed main.tf" + (run.sha256 ? "\n\nSHA-256 of HCL (no trailing newline): " + run.sha256 : ""),
+    ];
+    if (fixture.plan) header.push("## " + run.decision.address, run.decision.reason,
+      "~~~json\n" + JSON.stringify(fixture.plan, null, 2) + "\n~~~");
+    if (run.status === "decision_only") return [...header,
+      "Terraform validation and policy checks skipped. No PR created."].join("\n\n");
+    if (run.decision?.patch) header.push("## First attempt failed", "~~~text\n" + run.decision.failed_checks[0] + "\n~~~",
+      "## Corrected diff", "~~~diff\n" + run.decision.patch + "\n~~~");
+    return [
+      ...header,
+      "## Proposed main.tf" + (run.sha256 ? "\n\nSHA-256 of HCL: " + run.sha256 : ""),
       "~~~hcl\n" + run.terraform.hcl + "\n~~~",
       "## Command output", "~~~text\n" + run.terraform.validation_output + "\n~~~",
       "## Policy", run.policy.output,
@@ -95,6 +131,16 @@
     if (payload.pull_request.url || payload.pull_request.created !== false) {
       throw new Error("The dry run returned an unexpected PR link or write status.");
     }
+    if (payload.status === "decision_only" || key === "reconcile" || key === "replacement") {
+      checkDecision(key, payload.decision);
+      if (!["reconcile", "replacement"].includes(key) || payload.status !== "decision_only" ||
+          payload.terraform.is_valid || payload.terraform.hcl || payload.terraform.validation_output ||
+          payload.terraform.validation_errors || payload.policy.is_compliant || payload.policy.output ||
+          payload.policy.errors || payload.pull_request.preview_body || payload.pull_request.error) {
+        throw new Error("Unexpected Terraform or PR evidence on a decision-only run.");
+      }
+      return result;
+    }
     if (payload.status !== "dry_run_ready" || !payload.terraform.is_valid || !payload.policy.is_compliant ||
         payload.terraform.validation_errors || payload.policy.errors || payload.pull_request.error) {
       result.status = "blocked";
@@ -104,6 +150,7 @@
                payload.terraform.hcl.trim() !== getScenario(key).terraform_hcl.trim()) {
       throw new Error("The validation evidence is incomplete or does not match the expected Terraform.");
     }
+    if (result.status === "dry_run_ready") checkDecision(key, payload.decision);
     return result;
   }
 

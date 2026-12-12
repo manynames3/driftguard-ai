@@ -6,22 +6,22 @@ Recorded on 2026-12-12. The local browser preview was also tested against the de
 
 | Check | Result |
 | --- | --- |
-| `python -m pytest` in an isolated environment with project requirements | 47 passed; Terraform installed, no skips |
+| `python -m pytest` in an isolated environment with project requirements | 58 passed; Terraform installed, no skips |
 | Installed CLI | Built and installed the package; `driftguard --help` passed outside the checkout |
 | `node --test tests/frontend.test.cjs` | 13 passed, including polling, cancellation and dry-run write rejection |
 | `python3 scripts/export_demo_scenarios.py --check` | Export matches canonical Python scenarios |
 | JavaScript syntax checks | Frontend scripts parse successfully |
 | `git diff --check` | No whitespace errors |
-| `python scripts/verify_demo_backend.py` | All three scenarios returned real Terraform success, compliant built-in checks, and dry-run PR previews; no PR created |
-| Live AWS API | S3, SSH and RDS returned successful validation, passing policy checks and matching report downloads. No PRs created. |
+| `python scripts/verify_demo_backend.py` | Four validated proposals including one rejected first attempt; two decisions without validation |
+| Live AWS API | Six expected outcomes, matching report downloads and no PR writes. [Measurements and model experiments](evaluation.md) |
 
-The local adapter check runs Terraform init/validate on the host. The separate live check submits three dry runs to the deployed stack, polls each job to completion and verifies run IDs, HCL and downloads. Neither establishes that applying a fixture is safe.
+The local adapter runs Terraform init/validate on the host for proposals. The live check submits six dry runs, polls each job and verifies run IDs, decisions, evidence and downloads. Neither establishes that applying a fixture is safe.
 
 ## Browser Checks
 
 An isolated headless Chrome session exercised:
 
-- S3, security group, and RDS recordings; all four evidence views, report downloads and reset.
+- All six recordings; proposal and decision views, report downloads and reset.
 - Homepage and RDS demo at 1440x900, 1920x1080, 390x844, and 320x568.
 - No body horizontal overflow, clipped controls/headings, or missing images at those sizes.
 - Existing local navigation routes, in-page anchors, and prefilled GitHub inquiry destinations.
@@ -60,7 +60,7 @@ DRIFTGUARD_PLAYWRIGHT_MODULE=/tmp/driftguard-browser-tools/node_modules/playwrig
   node scripts/verify_frontend.mjs
 ```
 
-The script refreshes the screenshots and browser results without using hosted capacity. To check the published site and consume three live validations, use the same Playwright environment variable with `node scripts/smoke_live.mjs`.
+The script refreshes screenshots and browser results without using hosted capacity. To check the published site and consume six dry runs, use the same Playwright environment variable with `node scripts/smoke_live.mjs`.
 
 ## Unverified Or Unchanged Boundaries
 

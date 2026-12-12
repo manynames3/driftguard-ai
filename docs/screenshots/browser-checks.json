@@ -24,6 +24,30 @@
     "clippedControls": []
   },
   {
+    "label": "correction desktop evidence",
+    "width": 1440,
+    "height": 900,
+    "overflow": false,
+    "brokenImages": [],
+    "clippedControls": []
+  },
+  {
+    "label": "reconcile desktop evidence",
+    "width": 1440,
+    "height": 900,
+    "overflow": false,
+    "brokenImages": [],
+    "clippedControls": []
+  },
+  {
+    "label": "replacement desktop evidence",
+    "width": 1440,
+    "height": 900,
+    "overflow": false,
+    "brokenImages": [],
+    "clippedControls": []
+  },
+  {
     "label": "homepage 1440",
     "width": 1440,
     "height": 900,
@@ -90,8 +114,9 @@
   {
     "label": "normal flows",
     "consoleErrors": 0,
-    "scenarios": 3,
-    "evidenceViewsPerScenario": 4
+    "scenarios": 6,
+    "proposals": 4,
+    "decisionsOnly": 2
   },
   {
     "label": "synthetic API behavior",

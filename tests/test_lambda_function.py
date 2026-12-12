@@ -21,7 +21,7 @@ def test_lambda_rejects_unknown_scenario():
     )
 
     assert status_code == 400
-    assert payload["allowed_scenarios"] == ["rds", "s3", "security-group"]
+    assert payload["allowed_scenarios"] == ["correction", "rds", "reconcile", "replacement", "s3", "security-group"]
 
 
 def test_lambda_rejects_public_pr_creation_without_admin_key(monkeypatch):

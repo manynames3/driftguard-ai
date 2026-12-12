@@ -1,10 +1,10 @@
 # DriftGuard AI
 
-DriftGuard AI prepares review-ready Terraform fixes from supplied AWS drift events or issue descriptions. A Python LangGraph agent triages the drift, adds security and estimated cost context, generates HCL, runs the Terraform CLI, feeds failures into a bounded correction loop, and prepares a dry-run PR body or a gated GitHub pull request. A static browser interface demonstrates three fixed scenarios. Infrastructure approval and apply remain with the reviewer.
+DriftGuard AI helps AWS platform teams decide whether drift needs a Terraform PR. Given a plan and an approved baseline, it can skip redundant changes, stop destructive proposals or patch supported S3 and RDS settings. For event-only inputs, a Python LangGraph agent drafts standalone HCL and summarizes risk and cost. Proposals must pass Terraform validation and built-in checks before a draft PR. Your team controls apply.
 
 [Published homepage](https://driftguard-ai.pages.dev) | [Published demo](https://driftguard-ai.pages.dev/demo) | [Architecture and C4](docs/architecture.md) | [ADRs](docs/adrs/README.md)
 
-Published links may show an earlier revision until the latest changes are deployed.
+[Watch a failed check and retry](https://driftguard-ai.pages.dev/demo?scenario=correction) | [No change needed](https://driftguard-ai.pages.dev/demo?scenario=reconcile) | [Blocked replacement](https://driftguard-ai.pages.dev/demo?scenario=replacement) | [Measured results and model failures](docs/evaluation.md)
 
 ![DriftGuard homepage](docs/screenshots/landing-desktop.png)
 
@@ -31,27 +31,26 @@ Built for AWS platform and cloud security engineers who work in Terraform and Gi
 - Real Terraform errors returned to the remediation node, including timeout and missing-binary outcomes.
 - One source of truth for synthetic scenarios; exported browser fixtures are checked against Python.
 - Recorded Terraform runs include the CLI version, date, transcript and exact HCL digest. Backend failures never silently become successes.
-- Preview by default. Explicit GitHub writes create a new file and a draft PR, never replace an existing file.
+- Preview by default. Event drafts are create-only. Plan patches check the source digest against the exact base commit before creating a branch.
 - Request cancellation, safe text rendering, wrong-scenario response rejection, and blocked PR display when backend checks fail.
 
 ## Architecture
 
-The static frontend can run entirely in the browser. An optional AWS endpoint runs the same graph using mock LLM responses and real Terraform. Live CLI runs can use a real model and scoped GitHub access. See the [C4 container diagram and runtime flow](docs/architecture.md), [five ADRs](docs/adrs/README.md), and [verification record](docs/verification.md).
+The static frontend can replay local recordings or request a fixed AWS dry run. The CLI supports real models for events and deterministic decisions for plans. See the [C4 container diagram and runtime flow](docs/architecture.md), [ADRs](docs/adrs/README.md), and [verification record](docs/verification.md).
 
 ## Try It In 60 Seconds
 
-1. Open the demo and choose S3 public access, public SSH, or RDS instance-class drift.
-2. Compare the expected Terraform baseline with the observed synthetic event.
-3. Select **Run real validation** for fresh Terraform output from Lambda, or **View recording** for a dated local run.
-4. Inspect Impact, Terraform, Validation and PR preview. Download the Markdown report. Neither mode runs a plan or changes AWS.
+1. Choose **Invalid first draft**. Compare the disabled bucket controls to the approved baseline.
+2. Select **Run real validation** or **View recording**. Inspect the corrected diff and both attempts under **Validation**.
+3. Download the report. Compare **Existing code is correct** and **Database replacement**: both stop before validation and PR preparation for different reasons.
 
 ![Recorded S3 changes, validation exit code and policy result](site/assets/demo-evidence.png)
 
 | Mode | Generation | Checks | GitHub writes |
 | --- | --- | --- | --- |
 | Browser demo | Fixed fixtures | Recorded local Terraform and policy output; explicitly simulated fallback | None |
-| Lambda demo | Fixed responses through LangGraph | Fresh Terraform validation and built-in policy checks | None |
-| Local CLI | Real model or `--mock-llm` | Real Terraform and built-in policy checks | Only with `--create-pr` |
+| Lambda demo | Six fixed cases | Four validated proposals, two decisions without validation | None |
+| Local CLI | Model or mock for events; rules for supplied plans | Real Terraform and built-in checks for proposals | Only with `--create-pr` |
 
 ## Who This Is For
 
@@ -101,6 +100,20 @@ python driftguard.py \
 Expected result: a run summary with impact analysis, real Terraform validation output, policy-check output, and a GitHub PR body preview. Provider installation can require network access.
 
 The CLI runs preflight checks before invoking the agent. Missing Terraform, LLM keys, model configuration, or GitHub settings are reported before any live API calls are made.
+
+## Local Plan Review And Patching
+
+Run from the repository root with a complete, refreshed Terraform plan JSON file and an operator-approved baseline. Keep plan data private. This path needs no model key.
+
+```bash
+python driftguard.py --plan-json /private/path/plan.json \
+  --address aws_s3_bucket_public_access_block.assets \
+  --baseline '{"block_public_acls":true}' --source storage.tf --dry-run
+```
+
+The CLI compares only the named fields. A plan that already restores them returns `reconcile`; matching values return `no_change`. Deletion or removal anywhere blocks the run. Creation/import, ambiguous evidence and `--emergency` require review. These stops do not invoke Terraform or GitHub. Blocked or unresolved decisions exit nonzero.
+
+Only literal, protective booleans on unindexed root resources are patchable: the four S3 public access blocks, RDS deletion protection and RDS public accessibility. The source must match the planned literals and validate as an isolated file. No module traversal, lifecycle overrides, dynamic settings or automatic state edits. A dry run prints a zero-context diff without changing the working tree. Explicit `--create-pr` uses the supplied source path and requires identical base file bytes. Validate the full module and inspect a fresh plan in CI.
 
 ## Real LLM Dry Run
 
@@ -159,7 +172,7 @@ Current safety controls:
 
 See [SECURITY.md](SECURITY.md) for security boundaries and production guidance.
 
-Terraform validate does not establish deployment safety. Review a plan, resource/state alignment, operational impact, and organization-specific policies. The live PR writer adds a standalone file, not a repository-aware patch. RDS examples are not production rollback instructions. Run generated HCL only on isolated workers without sensitive files or cloud access.
+Terraform validate does not establish deployment safety. Review a plan, resource/state alignment, operational impact, and organization-specific policies. Only the plan workflow supports targeted edits. RDS examples are not production rollback instructions. Run HCL only on isolated workers without sensitive files or cloud access.
 
 Browser recordings use synthetic data locally. Live validation sends the scenario name and `create_pr: false`, then polls by run ID. Synthetic results expire after 10 minutes, compact records after 30 days and CloudWatch logs after 3 days. DynamoDB deletion is asynchronous. Live CLI runs send redacted prompt content to the model provider. Pilot inquiries are public GitHub issues; do not include secrets or private identifiers.
 
@@ -205,7 +218,7 @@ Use this flow when showing DriftGuard to users or hiring managers:
 
 The static landing page lives at [site/index.html](site/index.html). It is aimed at platform and cloud security teams evaluating a focused drift-remediation pilot.
 
-The browser demo lives at [site/demo.html](site/demo.html). Scenario links support `?scenario=s3`, `?scenario=security-group`, and `?scenario=rds`. To refresh bundled evidence, run `python scripts/verify_demo_backend.py --record` after exporting fixtures, then run the Node tests. The [CI workflow](.github/workflows/verify.yml) checks the installed CLI, tests, fixtures and all three Terraform dry runs.
+The [browser demo](site/demo.html) supports `?scenario=` with `s3`, `security-group`, `rds`, `reconcile`, `correction` or `replacement`. To refresh bundled evidence, run `python scripts/verify_demo_backend.py --record` after exporting fixtures, then run the Node tests. [CI](.github/workflows/verify.yml) checks the installed CLI, tests, fixtures and all six outcomes.
 
 For local review, open `site/index.html` in a browser, or serve it with `python3 -m http.server 4176 --bind 127.0.0.1 --directory site` and visit `http://127.0.0.1:4176`. The "Open a pilot inquiry" CTA opens a prefilled issue draft in the existing GitHub repository. Submission, confirmation, and replies happen on GitHub; there is no signup or billing claim.
 

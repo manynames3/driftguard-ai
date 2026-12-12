@@ -130,7 +130,7 @@ Resources:
           GITHUB_BRANCH_PREFIX: driftguard/demo
           DRIFTGUARD_MOCK_LLM: "true"
           DEMO_MAX_CORRECTION_ATTEMPTS: "1"
-          TERRAFORM_VALIDATE_TIMEOUT_SECONDS: "45"
+          TERRAFORM_VALIDATE_TIMEOUT_SECONDS: "30"
           DEMO_DAILY_LIMIT: "100"
       Policies:
         - Statement:

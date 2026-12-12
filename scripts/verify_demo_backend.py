@@ -23,12 +23,16 @@ def snapshot(key: str, payload: dict) -> dict:
     """Only export allowlisted fields from successful, fixed dry runs."""
     tf = payload["terraform"]
     fixture = DEMO_SCENARIOS[key]
+    decision = payload["decision"]
+    if key in {"reconcile", "replacement"}:
+        return {"decision": decision}
     if (payload["status"] != "dry_run_ready" or payload["scenario"]["key"] != key
-            or tf["hcl"] != fixture["terraform_hcl"].strip()
+            or tf["hcl"].strip() != fixture["terraform_hcl"].strip()
             or payload["impact_summary"] != fixture["impact_summary"]
             or not tf["validate_stdout"].strip() or not payload["policy"]["output"].strip()):
         raise ValueError(f"Missing or inconsistent evidence for {key}")
     return {
+        "decision": decision,
         "hcl": tf["hcl"],
         "sha256": hashlib.sha256(tf["hcl"].encode()).hexdigest(),
         "validation": tf["validation_output"],
@@ -57,6 +61,7 @@ def main() -> int:
             payload = json.loads(response["body"])
             terraform = payload.get("terraform", {})
             result = {
+                "strategy": payload.get("decision", {}).get("strategy"),
                 "scenario": key,
                 "http_status": response["statusCode"],
                 "status": payload.get("status"),
@@ -69,14 +74,19 @@ def main() -> int:
             }
             results.append(result)
             print(json.dumps(result), flush=True)
-            if result["terraform_valid"] and result["policy_compliant"]:
-                recordings[key] = snapshot(key, payload)
-    if not all(
-        result["http_status"] == 200 and result["terraform_valid"] and
-        result["policy_compliant"] and result["preview_prepared"] and not result["pr_created"]
-        for result in results
-    ):
-        return 1
+            if result["http_status"] != 200 or result["pr_created"]:
+                return 1
+            if key in {"reconcile", "replacement"}:
+                expected = "block" if key == "replacement" else "reconcile"
+                if (result["strategy"] != expected or result["status"] != "decision_only"
+                        or result["preview_prepared"] or terraform["hcl"] or terraform["validation_output"]):
+                    return 1
+            elif not (result["terraform_valid"] and result["policy_compliant"] and result["preview_prepared"]):
+                return 1
+            if key == "correction" and (not payload["decision"]["patch"] or
+                    "missing_control" not in str(payload["decision"]["failed_checks"])):
+                return 1
+            recordings[key] = snapshot(key, payload)
     if args.record:
         version = subprocess.check_output(["terraform", "version", "-json"], text=True, timeout=10,
                                           env={"PATH": os.environ["PATH"], "CHECKPOINT_DISABLE": "1"})

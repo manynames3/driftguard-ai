@@ -70,7 +70,7 @@ pre { margin: 0; }
 .scenario-section { border-block: 1px solid var(--line); background: #15181b; }
 .scenario-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 40px; }
 .scenario-item { display: flex; flex-direction: column; align-items: start; padding: 28px; border: 1px solid var(--line); border-right-width: 0; }
-.scenario-item:last-child { border-right-width: 1px; }
+.scenario-item:nth-child(3n) { border-right-width: 1px; }
 .scenario-item:hover { background: #1d2226; }
 .scenario-type { color: var(--violet); font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; }
 .scenario-item h3 { margin-top: 18px; }
@@ -234,7 +234,7 @@ details p { margin: 16px 0 0; font-size: 14px; }
   .demo-workspace { padding-top: 26px; }
   .demo-heading h1 { font-size: 25px; }
   .mode-banner { grid-template-columns: 1fr; gap: 6px; }
-  .scenario-selector { gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .scenario-selector { gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scenario-card { min-height: 86px; padding: 10px 8px; overflow-wrap: anywhere; }
   .change-summary { padding: 12px 16px; }
   .change-summary div { grid-template-columns: 1fr auto 1fr; gap: 0 8px; font-size: 12px; overflow-wrap: anywhere; }

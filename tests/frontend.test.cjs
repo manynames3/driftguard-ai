@@ -26,6 +26,21 @@ test("recordings bind the validated HCL, dry run transcript, report and fixture"
   const { core, window } = load();
   for (const key of Object.keys(window.DRIFTGUARD_SCENARIOS)) {
     const run = core.recordedRun(key);
+    if (["reconcile", "replacement"].includes(key)) {
+      assert.equal(run.status, "decision_only");
+      assert.match(core.reviewReport(run), /checks skipped/);
+      assert.doesNotMatch(core.reviewReport(run), /PR preview/);
+      const live = { ...backendPayload(key), ...run, mode: "lambda-real-terraform-validate" };
+      assert.equal(core.parseBackendRun(live, key).status, "decision_only");
+      live.terraform.is_valid = true;
+      assert.throws(() => core.parseBackendRun(live, key), /Unexpected Terraform/);
+      continue;
+    }
+    if (key === "correction") {
+      assert.match(core.reviewReport(run), /missing_control/);
+      assert.match(core.reviewReport(run), /--- a\/main.tf/);
+      assert.throws(() => core.parseBackendRun(backendPayload(key), key), /Decision evidence/);
+    }
     assert.equal(run.sha256, require("node:crypto").createHash("sha256").update(run.terraform.hcl).digest("hex"));
     const report = core.reviewReport(run);
     assert.ok(report.includes(run.terraform.hcl));

@@ -13,7 +13,7 @@
   </head>
   <body class="landing-page">
     <a class="skip-link" href="#main">Skip to content</a>
-    <div class="announcement"><span>Three AWS drift scenarios. No account connection required.</span><a href="./demo.html">Explore the demo <span aria-hidden="true">&#8594;</span></a></div>
+    <div class="announcement"><span>Six AWS drift cases. No account connection required.</span><a href="./demo.html">Explore the demo <span aria-hidden="true">&#8594;</span></a></div>
     <header class="site-header">
       <a class="brand" href="./index.html" aria-label="DriftGuard AI home"><span class="brand-mark" aria-hidden="true">DG</span><span>DriftGuard <span class="brand-ai">AI</span></span></a>
       <nav class="nav-links" aria-label="Primary navigation"><a href="#workflow">Workflow</a><a href="#scenarios">Scenarios</a><a href="#trust">Safety</a><a href="https://github.com/manynames3/driftguard-ai">GitHub</a></nav>
@@ -25,7 +25,7 @@
         <div class="page-width">
           <p class="eyebrow">For AWS platform &amp; cloud security teams</p>
           <h1 id="hero-heading">Turn risky AWS drift into<br class="desktop-break" /> review-ready Terraform PRs.</h1>
-          <p class="hero-copy">Give DriftGuard an AWS drift finding. It drafts a Terraform fix, runs validation and packages the risk, cost context and check results for a GitHub draft PR. Your team reviews the plan and decides what ships.</p>
+          <p class="hero-copy">Check whether Terraform already fixes the drift. See when a database replacement should stop a change, or review a targeted patch with real Terraform output before opening a draft PR.</p>
           <div class="hero-actions"><a class="button primary" href="./demo.html">Explore the demo <span aria-hidden="true">&#8594;</span></a><a class="text-link" href="#access">Discuss a pilot <span aria-hidden="true">&#8599;</span></a></div>
           <ul class="assurances" aria-label="Safety boundaries"><li>Dry-run first</li><li>Validation before PR</li><li>No auto-apply</li></ul>
         </div>
@@ -42,15 +42,18 @@
       <section id="workflow" class="section page-width" aria-labelledby="workflow-heading">
         <div class="section-intro"><p class="eyebrow">From alert to review</p><h2 id="workflow-heading">Close the gap between<br />"something changed" and a fix.</h2><p>An alert still leaves someone comparing AWS with Terraform, drafting HCL, and explaining the risk in a PR. DriftGuard packages that work into a repeatable review flow.</p></div>
         <ol class="workflow-list">
-          <li><span class="step-number">01</span><div><h3>Start with the drift</h3><p>Provide an event or issue description. The agent triages it and adds security and estimated cost context.</p></div></li>
-          <li><span class="step-number">02</span><div><h3>Draft, validate, correct</h3><p>The agent proposes HCL and runs Terraform validation. Failed validation or built-in policy checks feed a bounded correction loop.</p></div></li>
+          <li><span class="step-number">01</span><div><h3>Decide if code needs to change</h3><p>Compare a supplied plan with an approved baseline. Skip duplicate fixes and stop on destructive actions. Without a plan, an alert can only produce a standalone draft.</p></div></li>
+          <li><span class="step-number">02</span><div><h3>Check the proposed fix</h3><p>For supported S3 and RDS settings, inspect a diff against the source file. Terraform validation and built-in policy checks must pass before a PR preview.</p></div></li>
           <li><span class="step-number">03</span><div><h3>Review the proposed change</h3><p>Inspect a dry-run preview or a GitHub PR. Your team reconciles it with the existing configuration, reviews a plan in CI, and decides whether to merge.</p></div></li>
         </ol>
       </section>
 
       <section id="scenarios" class="section scenario-section" aria-labelledby="scenarios-heading">
-        <div class="page-width"><div class="section-intro"><p class="eyebrow">Three places to start</p><h2 id="scenarios-heading">Security exposure. Unexpected capacity. The same review flow.</h2><p>The demo uses fixed examples, not a connection to your AWS account. Choose a scenario and inspect the proposed outcome.</p></div>
+        <div class="page-width"><div class="section-intro"><p class="eyebrow">Six fixed scenarios</p><h2 id="scenarios-heading">The right answer isn't always a PR.</h2><p>Compare three plan decisions with three standalone drafts. These examples never connect to your AWS account.</p></div>
           <div class="scenario-grid">
+            <a class="scenario-item" href="./demo.html?scenario=reconcile"><span class="scenario-type">S3 / Plan</span><h3>Existing Terraform is correct</h3><p>A console change disabled bucket controls. The plan already restores them. See why a second declaration would be unnecessary.</p><span class="scenario-link">Review the plan &#8594;</span></a>
+            <a class="scenario-item" href="./demo.html?scenario=correction"><span class="scenario-type">S3 / Retry</span><h3>The first draft fails</h3><p>Terraform rejects an undeclared variable. Inspect the error, the four corrected lines and the second check.</p><span class="scenario-link">Inspect the retry &#8594;</span></a>
+            <a class="scenario-item" href="./demo.html?scenario=replacement"><span class="scenario-type">RDS / Stop</span><h3>The plan replaces a database</h3><p>A resize looks routine until the plan includes a delete. See the action that stops PR preparation.</p><span class="scenario-link">See the stop decision &#8594;</span></a>
             <a class="scenario-item" href="./demo.html?scenario=s3"><span class="scenario-type">S3 / Security</span><h3>Public access blocks disabled</h3><p>Review all four bucket settings and the access policies to check before deciding whether data was exposed.</p><span class="scenario-link">Explore S3 drift <span aria-hidden="true">&#8594;</span></span></a>
             <a class="scenario-item" href="./demo.html?scenario=security-group"><span class="scenario-type">EC2 / Network</span><h3>SSH open to the internet</h3><p>An admin rule changes to 0.0.0.0/0. Review a proposed return to the approved administrative CIDR.</p><span class="scenario-link">Explore network drift <span aria-hidden="true">&#8594;</span></span></a>
             <a class="scenario-item" href="./demo.html?scenario=rds"><span class="scenario-type">RDS / Cost</span><h3>Database resized outside IaC</h3><p>A larger instance class appears outside Terraform. Review the capacity change, cost assumptions, and rollback caveats.</p><span class="scenario-link">Explore RDS drift <span aria-hidden="true">&#8594;</span></span></a>
@@ -65,6 +68,17 @@
           <div><dt>Checks have a clear scope</dt><dd>Terraform validate checks configuration validity. Small built-in checks catch selected unsafe patterns; neither replaces a plan, your policy scanner, or code review.</dd></div>
           <div><dt>Demo data stays synthetic</dt><dd>Live checks send the scenario, dry-run flag and run ID. The report is available for 10 minutes. Compact records have a 30-day expiry. Recordings open locally.</dd></div>
           <div><dt>Live agent data needs care</dt><dd>Real LLM runs send redacted prompt content to OpenAI or Anthropic. Pattern-based redaction is not comprehensive DLP. Cost summaries are estimates, not billing calculations.</dd></div>
+        </dl>
+      </section>
+
+      <section class="section page-width trust-section" aria-labelledby="results-heading">
+        <div class="section-intro"><p class="eyebrow">Release evidence</p><h2 id="results-heading">What the checks actually showed.</h2>
+          <p>One browser run per case against the AWS API. A separate offline experiment tested whether a small model could choose the right action.</p>
+          <a class="text-link" href="https://github.com/manynames3/driftguard-ai/blob/main/docs/evaluation.md">Read the method and limits &#8599;</a>
+        </div>
+        <dl class="trust-list">
+          <div><dt>Live dry runs</dt><dd data-operations>Four proposals, two stops before validation. No GitHub writes.</dd><dd><a class="text-link" href="./operational-results.json">View run timings &#8594;</a></dd></div>
+          <div><dt>Model-only decision test</dt><dd data-evaluation>Qwen3-1.7B, 18 synthetic cases. Plan decisions use fixed rules, not model predictions.</dd><dd><a class="text-link" href="./model-evaluation.json">Inspect every prediction &#8594;</a></dd></div>
         </dl>
       </section>
 
@@ -88,10 +102,10 @@
         <details><summary>Who is DriftGuard for?</summary><p>AWS platform and cloud security engineers using Terraform and GitHub. The strongest fit is a team with recurring drift and an existing infrastructure review process.</p></details>
         <details><summary>Does the demo use a live model?</summary><p>No. Model responses are fixed. Run real validation to execute Terraform in AWS Lambda, or view a dated recording without starting a job. Live CLI runs can use OpenAI or Anthropic.</p></details>
         <details><summary>What setup is required for a pilot?</summary><p>The online demo needs no keys. Real agent runs need Python, Terraform, an approved LLM model and API key, and scoped GitHub access if PR creation is enabled. The proposed file must be reconciled with your existing Terraform and state.</p></details>
-        <details><summary>Does it discover drift across my AWS accounts?</summary><p>No hosted discovery is provided today. The agent accepts a supplied event or issue description. The public demo only accepts its three fixed scenarios.</p></details>
+        <details><summary>Does it discover drift across my AWS accounts?</summary><p>No. Supply an event, issue or plan locally. The public demo only accepts six fixed scenarios.</p></details>
         <details><summary>What if Terraform already has the right settings?</summary><p>You may not need a code change. Review a plan against the existing state and use your normal reconciliation process. Do not add a second declaration for a resource you already manage.</p></details>
         <details><summary>What happens if validation fails?</summary><p>The agent can retry within a configured correction limit. Persistent failures block PR creation. The demo displays blocked results and returned errors; a failed backend request never becomes a simulated success without your choice.</p></details>
-        <details><summary>Will it overwrite an existing Terraform module?</summary><p>No. The CLI defaults to a preview. With explicit permission it can add a new file in a draft PR. It does not patch existing modules or reconcile Terraform state. Start with a test repository and review the plan.</p></details>
+        <details><summary>Can it change an existing file?</summary><p>Only the local plan workflow with explicit PR permission can propose edits to an existing file. It checks the file against the GitHub base commit and only changes supported literal S3 or RDS flags. Event drafts require a new file. Neither workflow applies changes.</p></details>
       </div></section>
     </main>
     <footer class="site-footer page-width"><a class="brand" href="./index.html">DriftGuard AI</a><div><a href="./demo.html">Demo</a><a href="https://github.com/manynames3/driftguard-ai">Source &amp; docs</a><a href="https://github.com/manynames3/driftguard-ai/blob/main/SECURITY.md">Security boundary</a></div><span>Review first. Apply through your own workflow.</span></footer>

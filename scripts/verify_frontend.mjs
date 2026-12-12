@@ -42,19 +42,26 @@ try {
   await mkdir(root + "docs/screenshots", { recursive: true });
   // Exercise the bundled evidence without spending any hosted validation slots.
   await page.route("**/demo-config.js", (route) => route.fulfill({ contentType: "text/javascript", body: 'window.DRIFTGUARD_DEMO_API_URL="";' }));
-  for (const key of ["s3", "security-group", "rds"]) {
+  for (const key of ["s3", "security-group", "rds", "correction", "reconcile", "replacement"]) {
+    const skip = ["reconcile", "replacement"].includes(key);
     await page.goto(origin + "/demo.html?scenario=" + key);
     await page.locator("[data-run-demo]").click();
     await page.locator("[data-result-content]").waitFor({ state: "visible" });
-    for (const view of ["impact", "terraform", "validation", "pr"]) {
+    if (skip) {
+      assert.equal(await page.locator("[data-view=pr]").isVisible(), false);
+      assert.match(await page.locator("[data-result-summary]").innerText(), /skipped/);
+    }
+    for (const view of skip ? ["impact"] : ["impact", "terraform", "validation", "pr"]) {
       await page.locator('[data-view="' + view + '"]').click();
       if (view === "validation") {
-        assert.match(await page.locator("[data-evidence-body] pre").first().innerText(), /^\$ terraform validate/);
+        const text = await page.locator("[data-evidence-body]").innerText();
+        assert.match(text, /\$ terraform validate/);
+        if (key === "correction") assert.match(text, /missing_control/);
       }
       assert.ok((await page.locator("[data-evidence-body]").innerText()).length > 20);
     }
-    assert.match(await page.locator("[data-result-mode]").innerText(), /Recorded local dry run/);
-    assert.match(await page.locator("[data-evidence-body]").innerText(), /Synthetic input/);
+    assert.match(await page.locator("[data-result-mode]").innerText(), /Recorded local/);
+    assert.match(await page.locator("[data-evidence-body]").innerText(), skip ? /"actions"/ : /Synthetic input/);
     const downloaded = page.waitForEvent("download");
     await page.locator("[data-download]").click();
     const file = await downloaded;
@@ -96,7 +103,7 @@ try {
     }
   }
   assert.deepEqual(errors, [], "Normal flows have console or page errors");
-  checks.push({ label: "normal flows", consoleErrors: 0, scenarios: 3, evidenceViewsPerScenario: 4 });
+  checks.push({ label: "normal flows", consoleErrors: 0, scenarios: 6, proposals: 4, decisionsOnly: 2 });
 
   // Controlled API fixtures test frontend behavior, not a deployed Lambda.
   await page.setViewportSize({ width: 1440, height: 900 });

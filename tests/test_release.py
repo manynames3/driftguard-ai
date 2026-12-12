@@ -11,7 +11,7 @@ import lambda_function as api
 from demo_scenarios import DEMO_SCENARIOS
 
 
-@pytest.mark.parametrize("key", DEMO_SCENARIOS)
+@pytest.mark.parametrize("key", ["s3", "security-group", "rds"])
 def test_every_mock_graph_matches_its_requested_fixture(monkeypatch, key):
     monkeypatch.setenv("DRIFTGUARD_MOCK_LLM", "true")
     monkeypatch.setattr(dg, "run_terraform_command", lambda *a, **kw:

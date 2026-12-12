@@ -11,8 +11,9 @@ from demo_scenarios import DEMO_SCENARIOS
 shared = Path("/opt/initialized")
 shared.mkdir()
 requirements = set()
-for fixture in DEMO_SCENARIOS.values():
-    hcl = fixture["terraform_hcl"].strip().encode()
+for text in {scenario.get(field) for scenario in DEMO_SCENARIOS.values()
+             for field in ("terraform_hcl", "first_draft") if scenario.get(field)}:
+    hcl = text.strip().encode()
     directory = Path("/opt/fixtures") / hashlib.sha256(hcl).hexdigest()
     directory.mkdir(parents=True)
     (directory / "main.tf").write_bytes(hcl)

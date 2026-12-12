@@ -9,3 +9,4 @@ These records describe the implemented architecture and its limits, including de
 | [003](003-terraform-validation-boundary.md) | Terraform subprocess validation in temporary directories |
 | [004](004-static-and-on-demand-deployment.md) | Static Pages frontend with an optional on-demand AWS backend |
 | [005](005-public-pilot-inquiries.md) | GitHub issues for initial pilot conversations |
+| [006](006-plan-decisions.md) | Decide before drafting and restrict updates to matching source |

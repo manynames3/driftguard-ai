@@ -24,5 +24,5 @@ RUN python prepare_fixtures.py
 
 ENV DRIFTGUARD_PREPARED_DEMO="1"
 
-COPY driftguard.py lambda_function.py demo_gateway.py ${LAMBDA_TASK_ROOT}/
+COPY driftguard.py lambda_function.py demo_gateway.py remediation.py plan_review.py ${LAMBDA_TASK_ROOT}/
 CMD ["lambda_function.handler"]

@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 
 from demo_scenarios import DEMO_SCENARIOS, get_demo_scenario
 from driftguard import DriftGuardState, run_driftguard
+from remediation import prepare
 
 
 DEFAULT_ALLOWED_ORIGIN = "https://driftguard-ai.pages.dev"
@@ -250,7 +251,10 @@ def _state_to_api_response(
     pr_preview = state.get("pr_preview_body", "")
     pr_error = state.get("pr_error", "")
 
-    if pr_url:
+    strategy = state.get("strategy", "draft")
+    if strategy in {"reconcile", "no_change", "block", "approval", "import_review", "investigate"}:
+        status = "decision_only"
+    elif pr_url:
         status = "sandbox_pr_opened"
     elif state.get("is_valid") and state.get("is_policy_compliant") and pr_preview:
         status = "dry_run_ready"
@@ -262,6 +266,9 @@ def _state_to_api_response(
         "mode": "lambda-real-terraform-validate",
         "status": status,
         "duration_ms": duration_ms,
+        "decision": {"strategy": strategy, "reason": state.get("decision_reason", ""),
+                     "address": state.get("address", ""), "patch": state.get("patch", "") if pr_preview else "",
+                     "failed_checks": state.get("failed_checks", [])},
         "scenario": {
             "key": scenario_key,
             "label": scenario["label"],
@@ -382,12 +389,19 @@ def handler(event: Dict[str, Any], context: Any, *, reserved_id: str = "") -> Di
     try:
         if create_pr:
             _configure_optional_github_auth()
+        decision = None
+        if "plan" in scenario:
+            decision = prepare(scenario["plan"], scenario["address"], scenario["aws_event"]["detail"]["expected"],
+                               scenario["path"], scenario["source"])
+            if "first_draft" in scenario:
+                decision.update(first_draft=scenario["first_draft"], impact_summary=scenario["impact_summary"])
         with nullcontext() if reserved_id else validation_slot(run_id):
             state = run_driftguard(
                 issue_description=scenario["issue_description"],
                 aws_event=scenario["aws_event"],
-                max_correction_attempts=int(os.getenv("DEMO_MAX_CORRECTION_ATTEMPTS", "1")),
+                max_correction_attempts=2 if "first_draft" in scenario else int(os.getenv("DEMO_MAX_CORRECTION_ATTEMPTS", "1")),
                 dry_run=not create_pr,
+                decision=decision,
             )
     except DemoBusy as exc:
         return _json_response(429, {"error": str(exc)}, event)

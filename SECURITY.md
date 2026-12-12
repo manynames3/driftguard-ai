@@ -20,7 +20,7 @@ DriftGuard AI is designed to create reviewable Terraform pull requests, not to a
 - A temporary directory is not hardened isolation. HCL functions and provider processes may still access host files or the network. Use disposable, credential-free workers for generated configurations. Only fixed fixtures are accepted by the public API.
 - Terraform validate does not prove a deployment is safe. Review a plan, resource/state alignment, and operational impact before applying through your own workflow.
 - The browser replays dated local output, not fresh validation. Simulation is an explicit fallback after errors. Downloaded reports contain synthetic examples, not attestations.
-- The CLI defaults to preview. Explicit GitHub writes add a new file on a new branch and request a draft PR. Never use a production repository with automatic apply on PRs. If a write fails, inspect the reported branch before retrying.
+- The CLI defaults to preview. Event drafts only add new files. Plan patches can update a supported file in a new branch after comparing its SHA-256 with the base commit. Use only trusted inputs in isolated workers. Plans, source files and Terraform diagnostics may include secrets: keep them private and review output before enabling GitHub writes. Never target repositories with automatic apply on PRs. Inspect the reported branch before retrying a failed write.
 - Pilot inquiries are public GitHub issue drafts. Do not submit credentials, account IDs, private repository URLs, or production data there.
 
 ## Production Recommendations

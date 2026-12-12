@@ -1,0 +1,59 @@
+{
+  "measured_at": "2026-12-12T10:16:30.838Z",
+  "measurements": [
+    {
+      "scenario": "s3",
+      "strategy": "draft",
+      "worker_ms": 44886,
+      "browser_ms": 50966,
+      "validation": "passed",
+      "failed_attempts": 0,
+      "pr_created": false
+    },
+    {
+      "scenario": "security-group",
+      "strategy": "draft",
+      "worker_ms": 5324,
+      "browser_ms": 9061,
+      "validation": "passed",
+      "failed_attempts": 0,
+      "pr_created": false
+    },
+    {
+      "scenario": "rds",
+      "strategy": "draft",
+      "worker_ms": 5237,
+      "browser_ms": 9064,
+      "validation": "passed",
+      "failed_attempts": 0,
+      "pr_created": false
+    },
+    {
+      "scenario": "reconcile",
+      "strategy": "reconcile",
+      "worker_ms": 13,
+      "browser_ms": 3883,
+      "validation": "skipped",
+      "failed_attempts": 0,
+      "pr_created": false
+    },
+    {
+      "scenario": "correction",
+      "strategy": "patch",
+      "worker_ms": 10421,
+      "browser_ms": 14356,
+      "validation": "passed",
+      "failed_attempts": 1,
+      "pr_created": false
+    },
+    {
+      "scenario": "replacement",
+      "strategy": "block",
+      "worker_ms": 13,
+      "browser_ms": 3822,
+      "validation": "skipped",
+      "failed_attempts": 0,
+      "pr_created": false
+    }
+  ]
+}

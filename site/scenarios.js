@@ -111,5 +111,193 @@ window.DRIFTGUARD_SCENARIOS = {
     "impact_summary": "- **Security risk:** The drift does not directly expose the database, but unmanaged configuration changes weaken review and rollback control.\n- **Estimated monthly cost impact:** Likely higher compute spend. Compare effective hourly rates for both classes using the same region, deployment type and reservation coverage, then multiply the difference by billed hours.\n- **Operational impact:** Because the change happened outside Terraform, rollback ownership and approval context are unclear.",
     "reason_for_fix": "Proposes the baseline class for review. Confirm capacity, memory, peak connections and downtime tolerance before considering a smaller instance.",
     "terraform_hcl": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"db_identifier\" {\n  description = \"Name of the drifted RDS instance.\"\n  type        = string\n  default     = \"orders-prod\"\n}\n\nvariable \"db_password\" {\n  description = \"Existing application database password.\"\n  type        = string\n  sensitive   = true\n}\n\nresource \"aws_db_instance\" \"orders\" {\n  identifier                = var.db_identifier\n  allocated_storage         = 100\n  engine                    = \"postgres\"\n  engine_version            = \"15.5\"\n  instance_class            = \"db.t3.medium\"\n  username                  = \"app_user\"\n  password                  = var.db_password\n  apply_immediately         = false\n  backup_retention_period   = 7\n  deletion_protection       = true\n  final_snapshot_identifier = \"${var.db_identifier}-driftguard-final\"\n  publicly_accessible       = false\n  storage_encrypted         = true\n}\n"
+  },
+  "reconcile": {
+    "label": "Existing code is correct",
+    "title": "Existing code is correct",
+    "description": "The plan already restores the four bucket controls. Check whether a PR is needed.",
+    "issue_description": "Existing code is correct. The plan already restores the four bucket controls. Check whether a PR is needed.",
+    "aws_event": {
+      "source": "aws.s3",
+      "detail-type": "DriftGuard Demo Drift Event",
+      "account": "123456789012",
+      "region": "us-east-1",
+      "resources": [
+        "arn:aws:s3:::example-public-assets"
+      ],
+      "detail": {
+        "resource_type": "aws_s3_bucket_public_access_block",
+        "resource_id": "example-public-assets",
+        "drift_type": "public_access_enabled",
+        "expected": {
+          "block_public_acls": true,
+          "block_public_policy": true,
+          "ignore_public_acls": true,
+          "restrict_public_buckets": true
+        },
+        "actual": {
+          "block_public_acls": false,
+          "block_public_policy": false,
+          "ignore_public_acls": false,
+          "restrict_public_buckets": false
+        }
+      }
+    },
+    "triage_category": "security",
+    "severity": "high",
+    "triage_reason": "All four bucket-level safeguards are off. Check the account settings, bucket policy and ACLs before concluding that objects are public.",
+    "impact_summary": "- **Security risk:** Public access drift can expose sensitive data or create an unintended internet-facing attack surface.\n- **Estimated monthly cost impact:** Usually low direct cloud spend, but high incident/compliance exposure if abused or discovered in audit.\n- **Operational impact:** Creates manual remediation work and weakens confidence that Terraform reflects production.",
+    "reason_for_fix": "Adds an explicit S3 public access block so Terraform enforces private bucket posture and reviewers can approve the remediation.",
+    "terraform_hcl": "",
+    "path": "main.tf",
+    "address": "aws_s3_bucket_public_access_block.driftguard",
+    "source": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"bucket_name\" {\n  description = \"Name of the drifted S3 bucket to lock down.\"\n  type        = string\n  default     = \"example-public-assets\"\n}\n\nresource \"aws_s3_bucket_public_access_block\" \"driftguard\" {\n  bucket = var.bucket_name\n\n  block_public_acls       = true\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}\n",
+    "plan": {
+      "format_version": "1.2",
+      "resource_changes": [
+        {
+          "address": "aws_s3_bucket_public_access_block.driftguard",
+          "change": {
+            "actions": [
+              "update"
+            ],
+            "before": {
+              "block_public_acls": false,
+              "block_public_policy": false,
+              "ignore_public_acls": false,
+              "restrict_public_buckets": false
+            },
+            "after": {
+              "block_public_acls": true,
+              "block_public_policy": true,
+              "ignore_public_acls": true,
+              "restrict_public_buckets": true
+            }
+          }
+        }
+      ]
+    }
+  },
+  "correction": {
+    "label": "Invalid first draft",
+    "title": "Invalid first draft",
+    "description": "The source also disables the controls. A fixed first draft references an undeclared variable.",
+    "issue_description": "Invalid first draft. The source also disables the controls. A fixed first draft references an undeclared variable.",
+    "aws_event": {
+      "source": "aws.s3",
+      "detail-type": "DriftGuard Demo Drift Event",
+      "account": "123456789012",
+      "region": "us-east-1",
+      "resources": [
+        "arn:aws:s3:::example-public-assets"
+      ],
+      "detail": {
+        "resource_type": "aws_s3_bucket_public_access_block",
+        "resource_id": "example-public-assets",
+        "drift_type": "public_access_enabled",
+        "expected": {
+          "block_public_acls": true,
+          "block_public_policy": true,
+          "ignore_public_acls": true,
+          "restrict_public_buckets": true
+        },
+        "actual": {
+          "block_public_acls": false,
+          "block_public_policy": false,
+          "ignore_public_acls": false,
+          "restrict_public_buckets": false
+        }
+      }
+    },
+    "triage_category": "security",
+    "severity": "high",
+    "triage_reason": "All four bucket-level safeguards are off. Check the account settings, bucket policy and ACLs before concluding that objects are public.",
+    "impact_summary": "- **Security risk:** Public access drift can expose sensitive data or create an unintended internet-facing attack surface.\n- **Estimated monthly cost impact:** Usually low direct cloud spend, but high incident/compliance exposure if abused or discovered in audit.\n- **Operational impact:** Creates manual remediation work and weakens confidence that Terraform reflects production.",
+    "reason_for_fix": "Adds an explicit S3 public access block so Terraform enforces private bucket posture and reviewers can approve the remediation.",
+    "terraform_hcl": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"bucket_name\" {\n  description = \"Name of the drifted S3 bucket to lock down.\"\n  type        = string\n  default     = \"example-public-assets\"\n}\n\nresource \"aws_s3_bucket_public_access_block\" \"driftguard\" {\n  bucket = var.bucket_name\n\n  block_public_acls       = true\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}\n",
+    "path": "main.tf",
+    "address": "aws_s3_bucket_public_access_block.driftguard",
+    "source": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"bucket_name\" {\n  description = \"Name of the drifted S3 bucket to lock down.\"\n  type        = string\n  default     = \"example-public-assets\"\n}\n\nresource \"aws_s3_bucket_public_access_block\" \"driftguard\" {\n  bucket = var.bucket_name\n\n  block_public_acls       = false\n  block_public_policy     = false\n  ignore_public_acls      = false\n  restrict_public_buckets = false\n}\n",
+    "plan": {
+      "format_version": "1.2",
+      "resource_changes": [
+        {
+          "address": "aws_s3_bucket_public_access_block.driftguard",
+          "change": {
+            "actions": [
+              "no-op"
+            ],
+            "before": {
+              "block_public_acls": false,
+              "block_public_policy": false,
+              "ignore_public_acls": false,
+              "restrict_public_buckets": false
+            },
+            "after": {
+              "block_public_acls": false,
+              "block_public_policy": false,
+              "ignore_public_acls": false,
+              "restrict_public_buckets": false
+            }
+          }
+        }
+      ]
+    },
+    "first_draft": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"bucket_name\" {\n  description = \"Name of the drifted S3 bucket to lock down.\"\n  type        = string\n  default     = \"example-public-assets\"\n}\n\nresource \"aws_s3_bucket_public_access_block\" \"driftguard\" {\n  bucket = var.bucket_name\n\n  block_public_acls       = var.missing_control\n  block_public_policy     = true\n  ignore_public_acls      = true\n  restrict_public_buckets = true\n}\n"
+  },
+  "replacement": {
+    "label": "Database replacement",
+    "title": "Database replacement",
+    "description": "The supplied plan would destroy and recreate the orders database. Review the replacement risk.",
+    "issue_description": "Database replacement. The supplied plan would destroy and recreate the orders database. Review the replacement risk.",
+    "aws_event": {
+      "source": "aws.rds",
+      "detail-type": "DriftGuard Demo Drift Event",
+      "account": "123456789012",
+      "region": "us-east-1",
+      "resources": [
+        "arn:aws:rds:us-east-1:123456789012:db:orders-prod"
+      ],
+      "detail": {
+        "resource_type": "aws_db_instance",
+        "resource_id": "orders-prod",
+        "drift_type": "instance_class_changed",
+        "expected": {
+          "instance_class": "db.t3.medium"
+        },
+        "actual": {
+          "instance_class": "db.r6i.2xlarge"
+        }
+      }
+    },
+    "triage_category": "cost",
+    "severity": "medium",
+    "triage_reason": "The drift changes database capacity outside Terraform and should be reviewed before the larger class becomes the new normal.",
+    "impact_summary": "- **Security risk:** The drift does not directly expose the database, but unmanaged configuration changes weaken review and rollback control.\n- **Estimated monthly cost impact:** Likely higher compute spend. Compare effective hourly rates for both classes using the same region, deployment type and reservation coverage, then multiply the difference by billed hours.\n- **Operational impact:** Because the change happened outside Terraform, rollback ownership and approval context are unclear.",
+    "reason_for_fix": "Proposes the baseline class for review. Confirm capacity, memory, peak connections and downtime tolerance before considering a smaller instance.",
+    "terraform_hcl": "",
+    "path": "main.tf",
+    "address": "aws_db_instance.orders",
+    "source": "terraform {\n  required_version = \">= 1.5.0\"\n\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 5.0\"\n    }\n  }\n}\n\nvariable \"db_identifier\" {\n  description = \"Name of the drifted RDS instance.\"\n  type        = string\n  default     = \"orders-prod\"\n}\n\nvariable \"db_password\" {\n  description = \"Existing application database password.\"\n  type        = string\n  sensitive   = true\n}\n\nresource \"aws_db_instance\" \"orders\" {\n  identifier                = var.db_identifier\n  allocated_storage         = 100\n  engine                    = \"postgres\"\n  engine_version            = \"15.5\"\n  instance_class            = \"db.t3.medium\"\n  username                  = \"app_user\"\n  password                  = var.db_password\n  apply_immediately         = false\n  backup_retention_period   = 7\n  deletion_protection       = true\n  final_snapshot_identifier = \"${var.db_identifier}-driftguard-final\"\n  publicly_accessible       = false\n  storage_encrypted         = true\n}\n",
+    "plan": {
+      "format_version": "1.2",
+      "resource_changes": [
+        {
+          "address": "aws_db_instance.orders",
+          "change": {
+            "actions": [
+              "delete",
+              "create"
+            ],
+            "before": {
+              "instance_class": "db.r6i.2xlarge"
+            },
+            "after": {
+              "instance_class": "db.t3.medium"
+            }
+          }
+        }
+      ]
+    }
   }
 };

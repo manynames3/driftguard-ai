@@ -289,10 +289,48 @@ DEMO_SCENARIOS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _plan_case(key: str, *, base: str, title: str, description: str, actions: list[str],
+               baseline: dict, after: dict, source: str, name: str) -> None:
+    from copy import deepcopy
+    scenario = deepcopy(DEMO_SCENARIOS[base])
+    detail = scenario["aws_event"]["detail"]
+    address = detail["resource_type"] + "." + name
+    detail["expected"] = baseline
+    detail["actual"] = {k: detail["actual"][k] for k in baseline}
+    scenario.update(title=title, description=description, label=title,
+                    issue_description=title + ". " + description,
+                    path="main.tf", address=address, source=source,
+                    plan={"format_version": "1.2", "resource_changes": [
+                        {"address": address, "change": {"actions": actions,
+                         "before": detail["actual"], "after": after}}]})
+    DEMO_SCENARIOS[key] = scenario
+
+
+_flags = DEMO_SCENARIOS["s3"]["aws_event"]["detail"]["expected"]
+_exposed = S3_PUBLIC_ACCESS_HCL.replace("= true", "= false")
+_plan_case("reconcile", base="s3", title="Existing code is correct",
+           description="The plan already restores the four bucket controls. Check whether a PR is needed.",
+           actions=["update"], baseline=_flags, after=_flags, source=S3_PUBLIC_ACCESS_HCL, name="driftguard")
+_plan_case("correction", base="s3", title="Invalid first draft",
+           description="The source also disables the controls. A fixed first draft references an undeclared variable.",
+           actions=["no-op"], baseline=_flags, after={k: False for k in _flags}, source=_exposed, name="driftguard")
+DEMO_SCENARIOS["correction"]["first_draft"] = S3_PUBLIC_ACCESS_HCL.replace(
+    "block_public_acls       = true", "block_public_acls       = var.missing_control")
+_plan_case("replacement", base="rds", title="Database replacement",
+           description="The supplied plan would destroy and recreate the orders database. Review the replacement risk.",
+           actions=["delete", "create"], baseline={"instance_class": "db.t3.medium"},
+           after={"instance_class": "db.t3.medium"}, source=RDS_INSTANCE_CLASS_HCL, name="orders")
+for _key in ("reconcile", "replacement"):
+    DEMO_SCENARIOS[_key]["terraform_hcl"] = ""
+
+
 def detect_demo_scenario(text: str) -> str:
     """Infer one of the fixed demo scenarios from prompt text."""
 
     normalized = text.lower()
+    for key in ("reconcile", "correction", "replacement"):
+        if DEMO_SCENARIOS[key]["title"].lower() in normalized:
+            return key
     if re.search(r"\brds\b", normalized) or "db.r6i" in normalized or "orders-prod" in normalized:
         return "rds"
     if "security group" in normalized or "0.0.0.0/0" in normalized or "ssh" in normalized:

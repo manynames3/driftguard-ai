@@ -31,8 +31,8 @@ flowchart TB
   lambda -->|"Fixed responses; real validate with preinitialized provider"| tf
   lambda -->|"10-minute result and 30-day metadata"| records
   lambda -.-> logs
-  engineer -.->|"Supplied event or issue"| cli
-  cli -.->|"Redacted prompt content"| llm
+  engineer -.->|"Supplied event, issue or local plan and source"| cli
+  cli -.->|"Events only: redacted prompt content"| llm
   cli -.->|"init + validate"| tf
   cli -.->|"Validated, policy-gated PR"| github
   privateHandler["Optional separate private handler"] -.->|"Admin request only"| ssm
@@ -47,10 +47,13 @@ The Terraform node represents the child process embedded in the CLI host or Lamb
 
 ```mermaid
 flowchart LR
-  input["Supplied event or issue"] --> triage["Triage"]
+  input["Input"] --> decision{"Plan decision"}
+  decision -->|"Event or issue only"| triage["Triage"]
+  decision -->|"Stop, escalate or reconcile"| endNode["End"]
+  decision -->|"Supported literal edit"| remediate["Prepare HCL"]
   triage -->|"Remediation needed"| impact["Impact analysis"]
   triage -->|"No remediation / triage error"| endNode["End"]
-  impact -->|"Impact returned"| remediate["Generate HCL"]
+  impact -->|"Impact returned"| remediate
   impact -->|"Model failure"| endNode
   remediate -->|"Model failure"| endNode
   remediate --> validate["Terraform validation"]
@@ -64,7 +67,8 @@ flowchart LR
 ```
 
 - `driftguard.py` owns structured Pydantic outputs, node errors, bounded correction attempts, subprocess timeouts, PR formatting, and GitHub writes.
-- `demo_scenarios.py` is the authoritative source for the three synthetic scenarios. `scripts/export_demo_scenarios.py` generates `site/scenarios.js`; `--check` catches drift between Python and browser fixtures.
+- `remediation.py` compares a supplied plan with approved values before entering the graph. Plan mode bypasses the model. Only the fixed correction fixture injects a known bad first draft and retries with the deterministic patch. Other plan patches stop on failure.
+- `demo_scenarios.py` defines six synthetic cases. `scripts/export_demo_scenarios.py` generates `site/scenarios.js`; `--check` catches drift between Python and browser fixtures.
 - `site/demo-core.js` distinguishes simulation from actual API evidence, rejects incomplete or wrong-scenario responses, aborts slow requests, and blocks inconsistent PR-ready output after failed checks.
 - `site/demo.js` handles comparison, scenario deep links, view selection, loading, errors, reset/cancellation, copying evidence, and pilot inquiries. Rendering uses text nodes for backend content.
 - Browser mode replays local runs from `site/recordings.js`. The recording script verifies the exact HCL and impact for each scenario. Reports include the CLI version, execution date, HCL digest and command output. Simulation requires an explicit choice after failure.
@@ -91,7 +95,7 @@ The frontend works without the backend. No VPC, NAT gateway, database server, or
 3. Live agent prompts go to the configured LLM provider after pattern-based redaction. Redaction does not guarantee removal of all sensitive data.
 4. Terraform runs with timeouts and an allowlisted environment. Backend initialization and module downloads are disabled. Only the official AWS provider is allowed for installation. This is **not a hardened sandbox**: filesystem and network access remain possible.
 5. Terraform validate checks configuration consistency, not the actual AWS baseline or safety of a deployment. The built-in policy scanner is narrow and pattern-based. A reviewer must inspect resource/state alignment, a plan, organization policies, and operational consequences.
-6. Writes are opt-in. The PR writer checks for a collision at the base commit before creating a branch, adds a new file and opens a draft. It cannot reconcile state or patch an existing module.
+6. Writes are opt-in. Standalone proposals require a new path. Plan patches require matching source bytes at the base commit; only that file is updated on the draft branch. Neither changes state.
 
 ## Decisions And Verification
 
