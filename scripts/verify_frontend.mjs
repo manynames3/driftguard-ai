@@ -27,11 +27,11 @@ async function layout(label) {
   checks.push({ label, ...result });
 }
 
-function payload(key, blocked = false) {
+function payload(key, hcl, blocked = false) {
   return {
     mode: "lambda-real-terraform-validate", run_id: "browser-test-only", status: blocked ? "blocked" : "dry_run_ready",
     scenario: { key }, triage: { severity: "high", category: "security", reason: "Synthetic API contract test" },
-    impact_summary: "Synthetic test impact", terraform: { hcl: "terraform {}", is_valid: !blocked,
+    impact_summary: "Synthetic test impact", terraform: { hcl, is_valid: !blocked,
       validation_output: blocked ? "Fixture error output" : "Fixture validation output", validation_errors: blocked ? "Invalid fixture" : "" },
     policy: { is_compliant: !blocked, output: "Fixture policy output" },
     pull_request: { preview_body: "This synthetic preview must be hidden if checks fail", url: "", created: false },
@@ -40,16 +40,26 @@ function payload(key, blocked = false) {
 
 try {
   await mkdir(root + "docs/screenshots", { recursive: true });
+  // Exercise the bundled evidence without spending any hosted validation slots.
+  await page.route("**/demo-config.js", (route) => route.fulfill({ contentType: "text/javascript", body: 'window.DRIFTGUARD_DEMO_API_URL="";' }));
   for (const key of ["s3", "security-group", "rds"]) {
     await page.goto(origin + "/demo.html?scenario=" + key);
     await page.locator("[data-run-demo]").click();
     await page.locator("[data-result-content]").waitFor({ state: "visible" });
     for (const view of ["impact", "terraform", "validation", "pr"]) {
       await page.locator('[data-view="' + view + '"]').click();
+      if (view === "validation") {
+        assert.match(await page.locator("[data-evidence-body] pre").first().innerText(), /^\$ terraform validate/);
+      }
       assert.ok((await page.locator("[data-evidence-body]").innerText()).length > 20);
     }
-    assert.match(await page.locator("[data-result-mode]").innerText(), /Simulated/);
-    assert.match(await page.locator("[data-evidence-body]").innerText(), /not validated by Terraform/);
+    assert.match(await page.locator("[data-result-mode]").innerText(), /Recorded local dry run/);
+    assert.match(await page.locator("[data-evidence-body]").innerText(), /Synthetic input/);
+    const downloaded = page.waitForEvent("download");
+    await page.locator("[data-download]").click();
+    const file = await downloaded;
+    assert.equal(file.suggestedFilename(), "driftguard-" + key + "-review.md");
+    assert.equal(await file.failure(), null);
     await layout(key + " desktop evidence");
     await page.locator("[data-reset-demo]").click();
     assert.equal(await page.locator("[data-empty]").isVisible(), true);
@@ -58,7 +68,7 @@ try {
   await page.goto(origin + "/demo.html?scenario=s3");
   await page.locator("[data-run-demo]").click();
   await page.locator("[data-view=validation]").click();
-  await page.evaluate(() => scrollTo(0, document.querySelector(".drift-context").offsetTop - 100));
+  await page.evaluate(() => scrollTo(0, document.querySelector(".status-rail").offsetTop - 100));
   await page.screenshot({ path: root + "site/assets/demo-evidence.png" });
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
@@ -90,6 +100,7 @@ try {
 
   // Controlled API fixtures test frontend behavior, not a deployed Lambda.
   await page.setViewportSize({ width: 1440, height: 900 });
+  const s3Hcl = await page.evaluate(() => window.DRIFTGUARD_SCENARIOS.s3.terraform_hcl.trim());
   await page.route("**/demo-config.js", (route) => route.fulfill({ contentType: "text/javascript", body: 'window.DRIFTGUARD_DEMO_API_URL="' + origin + '/api/demo/run";' }));
   let apiCase = "success";
   await page.route("**/api/demo/run", async (route) => {
@@ -97,7 +108,7 @@ try {
     if (apiCase === "busy") return route.fulfill({ status: 429, contentType: "application/json", body: "{}" });
     if (apiCase === "late") await new Promise((resolve) => setTimeout(resolve, 150));
     try {
-      await route.fulfill({ contentType: "application/json", body: JSON.stringify(apiCase === "malformed" ? {} : payload("s3", apiCase === "blocked")) });
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(apiCase === "malformed" ? {} : payload("s3", s3Hcl, apiCase === "blocked")) });
     } catch (error) {
       if (apiCase !== "late") throw error;
     }
@@ -112,6 +123,7 @@ try {
     } else if (mode === "blocked") {
       await page.locator("[data-result-content]").waitFor({ state: "visible" });
       assert.match(await page.locator("[data-run-status]").innerText(), /blocked/);
+      assert.equal(await page.locator("[data-download]").isVisible(), false);
       await page.locator("[data-view=pr]").click();
       assert.doesNotMatch(await page.locator("[data-evidence-body]").innerText(), /must be hidden/);
     } else {

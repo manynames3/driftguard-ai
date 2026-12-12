@@ -5,8 +5,8 @@ const vm = require("node:vm");
 const path = require("node:path");
 
 function load(fetch = async () => { throw new Error("Unexpected network request"); }) {
-  const context = vm.createContext({ window: { fetch }, URL, AbortController, setTimeout, clearTimeout });
-  for (const file of ["scenarios.js", "demo-core.js"]) {
+  const context = vm.createContext({ window: { fetch }, URL, AbortController, DOMException, setTimeout, clearTimeout });
+  for (const file of ["scenarios.js", "recordings.js", "demo-core.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../site", file), "utf8"), context);
   }
   return { core: context.window.DriftGuardDemo, window: context.window };
@@ -16,11 +16,39 @@ function backendPayload(key = "s3") {
   return {
     mode: "lambda-real-terraform-validate", run_id: "test-run", status: "dry_run_ready",
     scenario: { key }, triage: { category: "security", severity: "high", reason: "Fixture" },
-    impact_summary: "Fixture", terraform: { is_valid: true, hcl: "terraform {}", validation_output: "Success" },
+    impact_summary: "Fixture", terraform: { is_valid: true, hcl: load().core.getScenario(key).terraform_hcl.trim(), validation_output: "Success" },
     policy: { is_compliant: true, output: "Checked" },
     pull_request: { preview_body: "PR", url: "", created: false },
   };
 }
+
+test("recordings bind the validated HCL, dry run transcript, report and fixture", () => {
+  const { core, window } = load();
+  for (const key of Object.keys(window.DRIFTGUARD_SCENARIOS)) {
+    const run = core.recordedRun(key);
+    assert.equal(run.sha256, require("node:crypto").createHash("sha256").update(run.terraform.hcl).digest("hex"));
+    const report = core.reviewReport(run);
+    assert.ok(report.includes(run.terraform.hcl));
+    assert.match(report, /Recorded local dry run/);
+    assert.match(report, /terraform validate -no-color\nexit_code=0/);
+    assert.match(report, /No PR created/);
+    assert.doesNotMatch(report, /\/Users\/|\/private\/|\/Volumes\/|\/tmp\//);
+    window.DRIFTGUARD_RECORDINGS.scenarios[key].hcl = "terraform {}";
+    assert.throws(() => core.recordedRun(key), /does not match/);
+  }
+});
+
+test("dry runs reject wrong HCL, missing logs and writes; blocked status takes precedence", () => {
+  const { core } = load();
+  const payload = backendPayload();
+  for (const patch of [{ hcl: "terraform {}" }, { validation_output: " " }]) {
+    assert.throws(() => core.parseBackendRun({ ...payload, terraform: { ...payload.terraform, ...patch } }, "s3"));
+  }
+  const blocked = core.parseBackendRun({ ...payload, status: "blocked" }, "s3");
+  assert.equal(blocked.pull_request.preview_body, "");
+  payload.pull_request.created = true;
+  assert.throws(() => core.parseBackendRun(payload, "s3"), /unexpected PR/);
+});
 
 test("all three browser fixtures explicitly label checks and copied PRs as simulated", () => {
   const { core } = load();
@@ -75,10 +103,38 @@ test("public requests send only a fixed scenario and explicitly disable PR creat
 });
 
 test("busy and network failures stay errors instead of silently switching to simulation", async () => {
-  const busy = load(async () => ({ ok: false, status: 429 })).core;
+  const busy = load(async () => new Response("Busy", { status: 429 })).core;
   await assert.rejects(busy.requestRun("https://example.com", "s3"), /busy/);
+  const daily = load(async () => new Response('{"error":"Daily validation limit reached"}', { status: 429 })).core;
+  await assert.rejects(daily.requestRun("https://example.com", "s3"), /midnight UTC/);
   const failed = load(async () => { throw new Error("Network failed"); }).core;
   await assert.rejects(failed.requestRun("https://example.com", "s3"), /Network failed/);
+});
+
+test("async validation polls by job ID, never resubmits a scenario", async () => {
+  const run_id = "1".repeat(32);
+  const calls = [];
+  const { core } = load(async (_, options) => {
+    calls.push(JSON.parse(options.body));
+    return calls.length === 1
+      ? Response.json({ status: "pending", run_id }, { status: 202 })
+      : Response.json({ ...backendPayload(), run_id });
+  });
+  const result = await core.requestRun("https://example.com", "s3");
+  assert.equal(result.run_id, run_id);
+  assert.deepEqual(calls, [{ scenario: "s3", create_pr: false }, { run_id }]);
+});
+
+test("reset cancels a pending job poll before a second request", async () => {
+  const controller = new AbortController();
+  let count = 0;
+  const { core } = load(async () => {
+    count++;
+    return Response.json({ status: "pending", run_id: "a".repeat(32) }, { status: 202 });
+  });
+  await assert.rejects(core.requestRun("https://example.com", "s3", controller.signal, 5000,
+    () => controller.abort()), { name: "AbortError" });
+  assert.equal(count, 1);
 });
 
 test("requests abort on timeout and explicit cancellation", async () => {

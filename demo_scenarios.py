@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict
 
 
@@ -126,8 +127,8 @@ DEMO_SCENARIOS: Dict[str, Dict[str, Any]] = {
             "a clear data exposure risk."
         ),
         "issue_description": (
-            "S3 bucket example-public-assets drifted from Terraform and now allows "
-            "public access. Remediate by enforcing S3 public access blocking in Terraform."
+            "S3 bucket example-public-assets drifted from Terraform. Restore all four "
+            "public access block settings in Terraform."
         ),
         "aws_event": {
             "source": "aws.s3",
@@ -156,8 +157,8 @@ DEMO_SCENARIOS: Dict[str, Dict[str, Any]] = {
         "triage_category": "security",
         "severity": "high",
         "triage_reason": (
-            "The drift appears to expose an AWS storage resource publicly and should "
-            "be remediated through Terraform."
+            "All four bucket-level safeguards are off. Check the account settings, "
+            "bucket policy and ACLs before concluding that objects are public."
         ),
         "impact_summary": (
             "- **Security risk:** Public access drift can expose sensitive data or "
@@ -234,8 +235,8 @@ DEMO_SCENARIOS: Dict[str, Dict[str, Any]] = {
         "label": "Cost drift",
         "title": "RDS instance class drift",
         "description": (
-            "A database instance was resized outside Terraform, creating cost drift "
-            "and an unclear rollback path."
+            "The orders database is larger than its approved class. Check workload "
+            "demand and the maintenance window before proposing a resize."
         ),
         "issue_description": (
             "RDS instance orders-prod drifted from Terraform. Terraform expects "
@@ -273,14 +274,15 @@ DEMO_SCENARIOS: Dict[str, Dict[str, Any]] = {
         "impact_summary": (
             "- **Security risk:** The drift does not directly expose the database, "
             "but unmanaged configuration changes weaken review and rollback control.\n"
-            "- **Estimated monthly cost impact:** A larger RDS class can add hundreds "
-            "of dollars per month depending on region, storage, and reservation coverage.\n"
+            "- **Estimated monthly cost impact:** Likely higher compute spend. Compare "
+            "effective hourly rates for both classes using the same region, deployment "
+            "type and reservation coverage, then multiply the difference by billed hours.\n"
             "- **Operational impact:** Because the change happened outside Terraform, "
             "rollback ownership and approval context are unclear."
         ),
         "reason_for_fix": (
-            "Restores the approved RDS instance class in Terraform so cost drift is "
-            "visible, reviewable, and reversible through the normal infrastructure workflow."
+            "Proposes the baseline class for review. Confirm capacity, memory, peak "
+            "connections and downtime tolerance before considering a smaller instance."
         ),
         "terraform_hcl": RDS_INSTANCE_CLASS_HCL,
     },
@@ -291,7 +293,7 @@ def detect_demo_scenario(text: str) -> str:
     """Infer one of the fixed demo scenarios from prompt text."""
 
     normalized = text.lower()
-    if "rds" in normalized or "db.r6i" in normalized or "orders-prod" in normalized:
+    if re.search(r"\brds\b", normalized) or "db.r6i" in normalized or "orders-prod" in normalized:
         return "rds"
     if "security group" in normalized or "0.0.0.0/0" in normalized or "ssh" in normalized:
         return "security-group"

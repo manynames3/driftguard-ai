@@ -36,15 +36,21 @@ function stepState(name, state, label) {
   step.querySelector("small").textContent = label;
 }
 
-function updateMode(simulated = !apiUrl, failed = false) {
+function updateMode(simulated = false, failed = false, recorded = !apiUrl) {
+  if (recorded && !simulated) {
+    select("mode-banner").dataset.state = "recorded";
+    select("mode-label").textContent = configError ? "API configuration error" : "Recorded dry runs";
+    select("backend-status").textContent = configError ||
+      "Real Terraform output captured locally with fixed model responses. Opening a record runs nothing and sends no event data.";
+    return;
+  }
   select("mode-banner").dataset.state = simulated ? "simulation" : "backend";
-  select("mode-label").textContent = simulated ? "Browser simulation" : "Real validation endpoint configured";
+  select("mode-label").textContent = simulated ? "Browser simulation" : "Live Terraform validation";
   select("backend-status").textContent = failed
     ? "The validation service did not return usable evidence. You can retry or explicitly view a simulated example."
     : simulated
       ? "Terraform and policy checks are simulated. No scenario data is submitted to a backend."
-      : "Submits only a fixed scenario. Mock LLM responses; real Terraform init and validate. No PR is created.";
-  if (configError) select("backend-status").textContent = "API configuration error. Showing browser simulation: " + configError;
+      : "AWS Lambda runs terraform validate on a fixed example. Only the scenario, dry-run flag and run ID are sent. No live model call or GitHub write.";
 }
 
 function renderScenario() {
@@ -74,12 +80,15 @@ function resetDemo() {
   activeView = "impact";
   results.setAttribute("aria-busy", "false");
   runButton.disabled = false;
-  runButton.textContent = apiUrl ? "Run real validation" : "Run simulated scenario";
+  select("recorded").hidden = !apiUrl;
+  select("recorded").disabled = false;
+  runButton.textContent = apiUrl ? "Run real validation" : "Review recorded run";
   select("empty").hidden = false;
   select("error").hidden = true;
   select("error").replaceChildren();
   select("result-content").hidden = true;
   select("result-mode").textContent = "Not run yet";
+  delete select("result-mode").dataset.state;
   select("run-status").textContent = "Choose a scenario, then inspect its reviewer package.";
   select("copy-evidence").disabled = false;
   scenarioButtons.forEach((button) => { button.disabled = false; });
@@ -98,6 +107,7 @@ function renderView() {
   if (!runResult) return;
   const body = select("evidence-body");
   const simulated = runResult.mode === core.previewMode;
+  const recorded = runResult.mode === core.recordedMode;
   const nodes = [];
   viewButtons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === activeView)));
   if (activeView === "impact") {
@@ -108,7 +118,7 @@ function renderView() {
       list.append(element("li", line.replace(/^- /, "").replaceAll("**", "")));
     });
     nodes.push(list, element("p", core.getScenario(selectedKey).reason_for_fix));
-    nodes.push(element("p", "Cost context is an estimate. RDS changes also require capacity and downtime review.", "evidence-note"));
+    nodes.push(element("p", "Cost context is an estimate, not a billing calculation.", "evidence-note"));
     copyText = String(runResult.impact_summary || "");
   } else if (activeView === "terraform") {
     nodes.push(element("h3", "Proposed Terraform / standalone fixture"));
@@ -116,11 +126,19 @@ function renderView() {
     copyText = runResult.terraform.hcl;
     nodes.push(showCode(copyText));
   } else if (activeView === "validation") {
-    nodes.push(element("h3", simulated ? "Simulated validation evidence" : "Terraform command evidence"));
+    nodes.push(element("h3", simulated ? "Simulated validation evidence" : recorded ? "Recorded Terraform output" : "Terraform command evidence"));
     const terraform = runResult.terraform;
-    copyText = [terraform.validation_output, terraform.validation_errors, terraform.init_stderr, terraform.validate_stderr].filter(Boolean).join("\n\n");
+    copyText = terraform.validation_output || [terraform.validation_errors, terraform.init_stderr, terraform.validate_stderr].filter(Boolean).join("\n\n");
+    if (recorded) copyText = runResult.source + "\n\n" + copyText;
     if (!copyText) copyText = "No Terraform output was returned. Treat this as missing evidence.";
-    nodes.push(showCode(copyText));
+    const validateStart = copyText.indexOf("$ terraform validate ");
+    if (validateStart > 0) {
+      const initLog = element("details", undefined, "init-log");
+      initLog.append(element("summary", recorded ? "Full initialization log" : "Provider initialization"), showCode(copyText.slice(0, validateStart).trim()));
+      nodes.push(showCode(copyText.slice(validateStart)), initLog);
+    } else {
+      nodes.push(showCode(copyText));
+    }
     nodes.push(element("h3", simulated ? "Simulated policy result" : "Built-in policy result"));
     const policy = [runResult.policy.output, runResult.policy.errors].filter(Boolean).join("\n\n") || "No policy output returned.";
     nodes.push(showCode(policy), element("p", "Configuration validity does not establish deployment safety. A plan and your policy review are still required.", "evidence-note"));
@@ -130,12 +148,6 @@ function renderView() {
     copyText = runResult.pull_request.preview_body || "";
     if (copyText) nodes.push(showCode(copyText));
     else nodes.push(element("p", runResult.pull_request.error || "PR preparation is blocked or no preview was returned."));
-    if (runResult.pull_request.url) {
-      const link = element("a", "Open the returned sandbox PR", "text-link");
-      link.href = runResult.pull_request.url;
-      link.rel = "noopener noreferrer";
-      nodes.push(link);
-    }
   }
   body.replaceChildren(...nodes);
   select("copy-evidence").disabled = !copyText;
@@ -145,41 +157,69 @@ function renderView() {
 function finishRun(payload) {
   runResult = payload;
   const simulated = payload.mode === core.previewMode;
-  const checksPassed = !simulated && payload.terraform.is_valid && payload.policy.is_compliant;
-  const previewReady = Boolean(payload.pull_request.preview_body || payload.pull_request.url);
-  ["triage", "impact", "remediate"].forEach((step) => stepState(step, "done", simulated ? "Example" : "Returned"));
+  const recorded = payload.mode === core.recordedMode;
+  const checksPassed = !simulated && payload.status !== "blocked" && payload.terraform.is_valid && payload.policy.is_compliant;
+  const previewReady = Boolean(payload.pull_request.preview_body);
+  select("download").hidden = !previewReady;
+  const detail = core.getScenario(selectedKey).aws_event.detail;
+  const changes = select("changes");
+  changes.replaceChildren();
+  for (const [field, value] of Object.entries(detail.expected)) {
+    if (value === detail.actual[field]) continue;
+    const row = element("div");
+    row.append(element("code", field), element("del", String(detail.actual[field])),
+      element("span", "→"), element("ins", String(value)));
+    changes.append(row);
+  }
+  select("review-note").textContent = {
+    s3: "Check bucket policies, ACLs and account-level controls. Confirm whether any public access is intentional.",
+    "security-group": "Verify the approved source range and alternate admin access. Match the existing security group in state.",
+    rds: "Check peak load, memory and maintenance windows. This standalone example is not a production rollback.",
+  }[selectedKey] + " Review the Terraform plan in your own CI.";
+  ["triage", "impact", "remediate"].forEach((step) => stepState(step, "done", simulated ? "Example" : recorded ? "Recorded" : "Returned"));
   stepState("validate", simulated ? "simulated" : payload.terraform.is_valid ? "done" : "blocked", simulated ? "Simulated" : payload.terraform.is_valid ? "Passed" : "Blocked");
   stepState("policy", simulated ? "simulated" : payload.policy.is_compliant ? "done" : "blocked", simulated ? "Simulated" : payload.policy.is_compliant ? "Passed" : "Blocked");
   stepState("pr", simulated ? "simulated" : checksPassed && previewReady ? "done" : "blocked", simulated ? "Example" : checksPassed && previewReady ? "Preview ready" : "Blocked");
-  select("result-mode").textContent = simulated ? "Simulated example" : "Backend result / " + payload.run_id;
+  select("result-mode").textContent = recorded ? payload.source : simulated ? "Simulated example" :
+    "Live run / " + payload.run_id + (Number.isFinite(payload.duration_ms) ? " / " + (payload.duration_ms / 1000).toFixed(2) + " s" : "");
   select("result-mode").dataset.state = simulated ? "simulation" : checksPassed ? "success" : "blocked";
-  select("result-summary").textContent = simulated
+  select("result-summary").textContent = recorded
+    ? "Terraform and built-in checks passed on this fixture. No PR was opened. Observed values → proposed baseline:"
+    : simulated
     ? "Fixed scenario output. Terraform and policy checks were not executed. No GitHub PR was created."
     : checksPassed && previewReady
       ? "Terraform and built-in policy checks passed. A dry-run PR preview was prepared; deployment safety still needs review."
       : "The backend did not produce a review-ready PR. Inspect check errors and missing evidence below.";
   if (!simulated && !checksPassed) activeView = "validation";
-  select("run-status").textContent = simulated ? "Simulated reviewer package ready." : checksPassed && previewReady ? "Validation evidence and PR preview ready." : "PR preparation blocked.";
+  select("run-status").textContent = recorded ? "Recorded dry run ready." : simulated ? "Simulated reviewer package ready." : checksPassed && previewReady ? "Validation evidence and PR preview ready." : "PR preparation blocked.";
   select("result-content").hidden = false;
   select("empty").hidden = true;
   renderView();
 }
 
-async function runDemo(forceSimulation = false) {
+async function runDemo(forceSimulation = false, recorded = !apiUrl) {
   resetDemo();
   const thisSequence = sequence;
   const controller = new AbortController();
   activeRun = controller;
   runButton.disabled = true;
+  select("recorded").disabled = true;
   scenarioButtons.forEach((button) => { button.disabled = true; });
   results.setAttribute("aria-busy", "true");
   select("empty").hidden = true;
   steps.forEach((step) => stepState(step, "running", "Pending"));
-  const simulated = forceSimulation || !apiUrl;
-  updateMode(simulated);
-  select("run-status").textContent = simulated ? "Preparing the fixed scenario example..." : "Requesting real Terraform validation. Cold starts can take up to 35 seconds.";
+  const simulated = forceSimulation;
+  updateMode(simulated, false, recorded);
+  const started = Date.now();
+  select("run-status").textContent = simulated || recorded ? "Loading example..." : "Starting a live Terraform check...";
+  const showPending = () => {
+    if (thisSequence !== sequence) return;
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    select("run-status").textContent = "Validation in progress (" + elapsed + " s). The first run can take up to two minutes.";
+  };
   try {
-    const payload = simulated ? core.simulatedRun(selectedKey) : await core.requestRun(apiUrl, selectedKey, controller.signal);
+    const payload = simulated ? core.simulatedRun(selectedKey) : recorded ?
+      core.recordedRun(selectedKey) : await core.requestRun(apiUrl, selectedKey, controller.signal, 120000, showPending);
     if (thisSequence !== sequence) return;
     finishRun(payload);
   } catch (error) {
@@ -188,21 +228,30 @@ async function runDemo(forceSimulation = false) {
     updateMode(false, true);
     const errorBox = select("error");
     errorBox.hidden = false;
-    errorBox.append(element("h3", "Real validation unavailable"));
-    errorBox.append(element("p", error.name === "AbortError" ? "The request exceeded 35 seconds. No validated result was received." : error.message));
-    errorBox.append(element("p", "Retry real validation, or view the explicitly simulated example."));
+    errorBox.append(element("h3", recorded ? "Recording unavailable" : "Real validation unavailable"));
+    errorBox.append(element("p", error.name === "AbortError" ? "No validation result was received within two minutes." : error.message));
+    errorBox.append(element("p", "Retry or view the explicitly simulated example."));
+    if (!recorded) {
+      const replay = element("button", "View recorded run", "button primary");
+      replay.type = "button";
+      replay.addEventListener("click", () => runDemo(false, true));
+      errorBox.append(replay);
+    }
     const simulationButton = element("button", "View simulated example", "button secondary");
     simulationButton.type = "button";
     simulationButton.addEventListener("click", () => runDemo(true));
     errorBox.append(simulationButton);
     select("result-mode").textContent = "No validation evidence";
-    select("run-status").textContent = "Validation request failed. Retry or choose a simulated example.";
+    select("run-status").textContent = "Evidence unavailable. Retry or choose a simulated example.";
   } finally {
     if (thisSequence === sequence) {
       activeRun = null;
       runButton.disabled = false;
+      select("recorded").disabled = false;
       scenarioButtons.forEach((button) => { button.disabled = false; });
       results.setAttribute("aria-busy", "false");
+      results.focus({ preventScroll: true });
+      results.scrollIntoView({ block: "start" });
     }
   }
 }
@@ -219,12 +268,24 @@ viewButtons.forEach((button) => button.addEventListener("click", () => {
   renderView();
 }));
 runButton.addEventListener("click", () => runDemo());
+select("recorded").addEventListener("click", () => runDemo(false, true));
 select("reset-demo").addEventListener("click", resetDemo);
+select("download").addEventListener("click", () => {
+  if (!runResult?.pull_request.preview_body) return;
+  const url = URL.createObjectURL(new Blob([core.reviewReport(runResult)], { type: "text/markdown;charset=utf-8" }));
+  const link = element("a");
+  link.href = url;
+  link.download = "driftguard-" + selectedKey + "-review.md";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 select("copy-evidence").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(copyText);
+    select("copy-evidence").textContent = "Copied";
     select("run-status").textContent = "Evidence copied.";
   } catch {
+    select("copy-evidence").textContent = "Select text manually";
     select("run-status").textContent = "Clipboard unavailable. The evidence remains visible for selection.";
   }
 });

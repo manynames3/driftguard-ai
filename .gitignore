@@ -7,6 +7,10 @@ __pycache__/
 .terraform.lock.hcl
 terraform.tfstate
 terraform.tfstate.backup
+*.tfplan
+*.tfplan.json
 dist/
 build/
 *.egg-info/
+.repowise/
+.aws-sam/

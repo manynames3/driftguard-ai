@@ -30,7 +30,8 @@ Built for AWS platform and cloud security engineers who work in Terraform and Gi
 - Structured model responses, redaction before prompts, and failure gates before GitHub writes.
 - Real Terraform errors returned to the remediation node, including timeout and missing-binary outcomes.
 - One source of truth for synthetic scenarios; exported browser fixtures are checked against Python.
-- Honest evidence provenance: browser checks and copied PRs are labeled simulated; backend errors require explicit fallback choice.
+- Recorded Terraform runs include the CLI version, date, transcript and exact HCL digest. Backend failures never silently become successes.
+- Preview by default. Explicit GitHub writes create a new file and a draft PR, never replace an existing file.
 - Request cancellation, safe text rendering, wrong-scenario response rejection, and blocked PR display when backend checks fail.
 
 ## Architecture
@@ -41,16 +42,16 @@ The static frontend can run entirely in the browser. An optional AWS endpoint ru
 
 1. Open the demo and choose S3 public access, public SSH, or RDS instance-class drift.
 2. Compare the expected Terraform baseline with the observed synthetic event.
-3. Run the scenario and inspect Impact, Terraform, Validation, and PR preview.
-4. Read the mode label: simulated browser evidence is not a Terraform execution.
+3. Select **Run real validation** for fresh Terraform output from Lambda, or **View recording** for a dated local run.
+4. Inspect Impact, Terraform, Validation and PR preview. Download the Markdown report. Neither mode runs a plan or changes AWS.
 
-![S3 browser simulation with explicit validation provenance](site/assets/demo-evidence.png)
+![Recorded S3 changes, validation exit code and policy result](site/assets/demo-evidence.png)
 
 | Mode | Generation | Checks | GitHub writes |
 | --- | --- | --- | --- |
-| Browser demo | Fixed fixtures | Simulated; explicitly labeled | None |
-| Lambda demo | Fixed mock LLM responses through LangGraph | Real Terraform and built-in policy checks | None for public requests; optional admin sandbox PR |
-| Local CLI | Real model or `--mock-llm` | Real Terraform and built-in policy checks | Disabled with `--dry-run` |
+| Browser demo | Fixed fixtures | Recorded local Terraform and policy output; explicitly simulated fallback | None |
+| Lambda demo | Fixed responses through LangGraph | Fresh Terraform validation and built-in policy checks | None |
+| Local CLI | Real model or `--mock-llm` | Real Terraform and built-in policy checks | Only with `--create-pr` |
 
 ## Who This Is For
 
@@ -75,6 +76,14 @@ The static frontend can run entirely in the browser. An optional AWS endpoint ru
 - GitHub token for live PR creation
 
 ## CLI Quickstart
+
+**Already have a Terraform plan?** Inspect it locally first. Install with `pip install .`, then run:
+
+```bash
+terraform show -json change.tfplan | driftguard-review
+```
+
+The read-only reviewer compares refresh drift and planned actions at exact module and resource addresses. It flags destructive changes and identifies exact reversions to prior values. It does not infer intent, edit modules or replace a plan review. It prints addresses (including instance keys), not resource attribute values. Never upload plans to public issues; they can contain secrets.
 
 For a local execution with deterministic model responses and real Terraform, without GitHub writes:
 
@@ -106,9 +115,11 @@ python3 driftguard.py \
 
 ## Live GitHub PR Run
 
+Use a test repository with draft PR support and a new file path. The CLI and Python entry point now default to a preview. A live run generates a new proposal; it does not publish a previously approved dry run.
+
 ```bash
 python3 driftguard.py \
-  --event examples/s3_public_access_drift.json
+  --event examples/s3_public_access_drift.json --create-pr
 ```
 
 Live PR creation requires:
@@ -132,7 +143,7 @@ Important variables:
 - `GITHUB_TOKEN`: token with branch, contents, and pull request permissions
 - `GITHUB_REPOSITORY`: `owner/repo`
 - `GITHUB_BASE_BRANCH`: default branch, usually `main`
-- `GITHUB_TERRAFORM_FILE_PATH`: file path to create or update in the remediation PR
+- `GITHUB_TERRAFORM_FILE_PATH`: new relative `.tf` file to create; defaults to `main.tf`
 
 ## Safety Model
 
@@ -148,9 +159,9 @@ Current safety controls:
 
 See [SECURITY.md](SECURITY.md) for security boundaries and production guidance.
 
-Terraform validate does not establish deployment safety. Review a plan, resource/state alignment, operational impact, and organization-specific policies. The built-in checks are intentionally narrow. The live PR writer can replace the configured file; it does not create a repository-aware patch. RDS examples are standalone fixtures, not production rollback instructions.
+Terraform validate does not establish deployment safety. Review a plan, resource/state alignment, operational impact, and organization-specific policies. The live PR writer adds a standalone file, not a repository-aware patch. RDS examples are not production rollback instructions. Run generated HCL only on isolated workers without sensitive files or cloud access.
 
-Browser simulation uses synthetic data locally. With the backend configured, only the scenario name and `create_pr: false` are submitted. Compact run records default to 30-day TTL; CloudWatch logs default to 3-day retention. Live LLM runs send redacted prompt content to the configured provider. Pilot inquiries are public GitHub issues; do not include infrastructure secrets or private identifiers.
+Browser recordings use synthetic data locally. Live validation sends the scenario name and `create_pr: false`, then polls by run ID. Synthetic results expire after 10 minutes, compact records after 30 days and CloudWatch logs after 3 days. DynamoDB deletion is asynchronous. Live CLI runs send redacted prompt content to the model provider. Pilot inquiries are public GitHub issues; do not include secrets or private identifiers.
 
 ## CLI Usage
 
@@ -162,7 +173,7 @@ Common options:
 
 - `--event path.json`: load a drift event fixture or production event payload.
 - `--issue "description"`: run from a plain-English issue description.
-- `--dry-run`: generate a PR preview only.
+- `--dry-run`: generate a PR preview only (default). Use `--create-pr` to opt in to a draft PR.
 - `--mock-llm`: use deterministic demo responses.
 - `--json`: print final graph state as JSON.
 
@@ -185,7 +196,7 @@ Use this flow when showing DriftGuard to users or hiring managers:
 1. "DriftGuard prepares Terraform proposals with evidence. Your team reviews the plan and controls apply."
 2. Open the browser demo. "This is a synthetic S3 event: public access controls moved away from the private baseline."
 3. Run the scenario and open Terraform. "Here is the proposed HCL; existing resource addresses and state still need reconciliation."
-4. Open Validation. "This browser example is simulated. A configured Lambda endpoint runs real Terraform; real model inference is a separate live CLI path."
+4. Open Validation. "This run ID links the fresh Terraform check to the report. The model responses are fixed; live inference is a separate CLI path."
 5. Open PR preview. "The reviewer gets impact, rationale, and check evidence. Failed checks block PR preparation."
 6. Show the security group or RDS example. "A pilot evaluates one agreed baseline in a sandbox before any supervised GitHub writes."
 7. For technical review, show the [architecture](docs/architecture.md), [ADRs](docs/adrs/README.md), and failure-contract tests.
@@ -194,11 +205,11 @@ Use this flow when showing DriftGuard to users or hiring managers:
 
 The static landing page lives at [site/index.html](site/index.html). It is aimed at platform and cloud security teams evaluating a focused drift-remediation pilot.
 
-The browser demo lives at [site/demo.html](site/demo.html). Scenario links support `?scenario=s3`, `?scenario=security-group`, and `?scenario=rds`. Simulation is the default. Configure `window.DRIFTGUARD_DEMO_API_URL` for real backend validation; arbitrary local-storage endpoint overrides are not supported.
+The browser demo lives at [site/demo.html](site/demo.html). Scenario links support `?scenario=s3`, `?scenario=security-group`, and `?scenario=rds`. To refresh bundled evidence, run `python scripts/verify_demo_backend.py --record` after exporting fixtures, then run the Node tests. The [CI workflow](.github/workflows/verify.yml) checks the installed CLI, tests, fixtures and all three Terraform dry runs.
 
 For local review, open `site/index.html` in a browser, or serve it with `python3 -m http.server 4176 --bind 127.0.0.1 --directory site` and visit `http://127.0.0.1:4176`. The "Open a pilot inquiry" CTA opens a prefilled issue draft in the existing GitHub repository. Submission, confirmation, and replies happen on GitHub; there is no signup or billing claim.
 
-The optional AWS backend lives in [infra/demo-backend](infra/demo-backend). It avoids always-on compute using API Gateway, Lambda, DynamoDB on-demand, short log retention, reserved concurrency, and optional $5/month budget alerts. Alerts do not impose a hard spending cap; image storage, traffic, and logs still cost money. Public runs use fixed mock LLM responses and real Terraform.
+The [AWS backend](infra/demo-backend) uses API Gateway, two on-demand Lambda functions and DynamoDB. It limits validation to two concurrent jobs and 100 attempts per UTC day. Budget alerts do not impose a hard spending cap; image storage, traffic and logs still cost money.
 
 ## Frontend Deployment
 
@@ -208,14 +219,16 @@ The Cloudflare Pages frontend serves the static files from `site/`.
 wrangler pages deploy site --project-name driftguard-ai --branch main
 ```
 
-After deploying the AWS backend, set `window.DRIFTGUARD_DEMO_API_URL` in [site/demo-config.js](site/demo-config.js) to the CloudFormation `DemoApiUrl` output and redeploy the frontend. A blank URL uses browser simulation. Failed API requests show an error with retry and an explicit simulated-example option; they do not silently pass validation.
+After deploying the AWS backend, set `window.DRIFTGUARD_DEMO_API_URL` in [site/demo-config.js](site/demo-config.js) to the CloudFormation `DemoApiUrl` output and redeploy the frontend. A blank URL uses recorded dry runs. Failed API requests show an error with retry and an explicit simulated-example option; they do not silently pass validation.
 
 ## Project Structure
 
 ```text
 driftguard.py                 Agent graph, Terraform commands, policy and GitHub gates
+plan_review.py                Offline comparison of plan actions against refresh drift
 demo_scenarios.py             Authoritative fixed demo fixtures
 lambda_function.py           Fixed-scenario API adapter and optional run records
+demo_gateway.py              Public queueing, result polling and worker entry points
 site/                        Homepage, demo, shared contract and generated fixtures
 scripts/export_demo_scenarios.py
 infra/demo-backend/           SAM template, Lambda Dockerfile, deployment guide

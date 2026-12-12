@@ -8,12 +8,12 @@ Generated HCL needs actual provider/schema validation, command output, and failu
 
 ## Decision
 
-Write HCL to a temporary directory, add a local backend when none is present, run `terraform init` and `terraform validate` with automation flags and per-command timeouts, and capture return codes/stdout/stderr for the agent and reviewer.
+Write HCL to a temporary directory, use an isolated home and allowlisted environment, run `terraform init -backend=false -get=false` and `terraform validate` with per-command timeouts, and capture return codes/stdout/stderr. Restrict provider installation to hashicorp/aws.
 
 ## Consequences
 
 - Genuine Terraform errors can drive bounded self-correction.
 - Temporary files are removed after execution; Terraform CLI must be installed or bundled.
 - Provider initialization may need network access and dominate latency.
-- This is not a hardened isolation boundary: environment variables are inherited and generated backend declarations can remain. Public Lambda input is therefore restricted to known fixtures.
+- This is not hardened isolation: providers and HCL can still access files or the network. Public Lambda input is restricted to known fixtures.
 - Terraform validation does not substitute for a plan, state alignment, policy scanning, or operational review.

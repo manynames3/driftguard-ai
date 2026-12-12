@@ -8,7 +8,7 @@ An LLM can produce plausible but invalid or unsafe HCL. Infrastructure changes a
 
 ## Decision
 
-Use a LangGraph state machine with Pydantic outputs, bounded remediation retries, Terraform validation, and built-in policy gates. End with a dry-run PR body or a GitHub PR. Do not include an apply path.
+Use a LangGraph state machine with Pydantic outputs, bounded remediation retries, Terraform validation, and built-in policy gates. Default to preview. Explicit writes may only create a new Terraform file on a new branch and request a draft PR. Do not include an apply path.
 
 ## Consequences
 

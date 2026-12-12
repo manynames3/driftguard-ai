@@ -1,14 +1,14 @@
 """
 DriftGuard AI
 
-Event-driven LangGraph workflow for detecting AWS infrastructure drift, drafting
-Terraform remediation, validating the generated HCL in a real sandbox, and
-opening a GitHub pull request with the validated fix.
+LangGraph workflow for supplied AWS drift findings, Terraform checks and review.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -153,12 +153,12 @@ def build_llm(provider: Optional[str] = None, model_name: Optional[str] = None) 
     if provider == "openai":
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(model=model_name, temperature=temperature)
+        return ChatOpenAI(model=model_name, temperature=temperature, timeout=60, max_retries=1)
 
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        return ChatAnthropic(model=model_name, temperature=temperature)
+        return ChatAnthropic(model=model_name, temperature=temperature, timeout=60, max_retries=1)
 
     raise DriftGuardConfigurationError(
         "DRIFTGUARD_LLM_PROVIDER must be either 'openai' or 'anthropic'."
@@ -182,7 +182,8 @@ def mock_structured_response(schema: Type[BaseModel], messages: list[Any]) -> Ba
     production runs always use a real approved model.
     """
 
-    prompt_text = "\n".join(str(message) for message in messages)
+    # Do not let a previous draft or error message change the mock scenario.
+    prompt_text = str(messages[-1][1]).split("\n\n", 1)[0]
     scenario = DEMO_SCENARIOS[detect_demo_scenario(prompt_text)]
 
     if schema is TriageDecision:
@@ -404,7 +405,8 @@ def remediate_node(state: DriftGuardState) -> DriftGuardState:
                         "You are a Terraform remediation agent for AWS drift. Return "
                         "complete, syntactically valid HCL for a single main.tf file. "
                         "Prefer least-privilege security controls, explicit provider "
-                        "requirements, and safe, non-destructive remediation. Do not "
+                        "requirements, and safe, non-destructive remediation. Only use "
+                        "hashicorp/aws. Omit backend, cloud, provisioner and module blocks. Do not "
                         "invent account-specific identifiers unless they are present "
                         "in the issue description. If policy feedback is supplied, "
                         "remove the unsafe pattern and keep the remediation reviewable."
@@ -417,8 +419,8 @@ def remediate_node(state: DriftGuardState) -> DriftGuardState:
                         f"Impact summary:\n{state.get('impact_summary', '')}\n\n"
                         f"Triage reason:\n{state.get('triage_reason', '')}\n\n"
                         f"Correction attempt: {correction_attempts}\n\n"
-                        f"Previous Terraform HCL:\n{previous_hcl or 'None'}\n\n"
-                        f"Validation or policy errors to fix:\n{validation_errors or 'None'}"
+                        f"Previous Terraform HCL:\n{redact_string(previous_hcl) or 'None'}\n\n"
+                        f"Validation or policy errors to fix:\n{redact_string(validation_errors) or 'None'}"
                     ),
                 ),
             ],
@@ -442,6 +444,10 @@ def remediate_node(state: DriftGuardState) -> DriftGuardState:
         "validation_errors": "",
         "validation_output": "",
         "validation_terminal_error": False,
+        "terraform_init_stdout": "",
+        "terraform_init_stderr": "",
+        "terraform_validate_stdout": "",
+        "terraform_validate_stderr": "",
         "is_policy_compliant": False,
         "policy_errors": "",
         "policy_output": "",
@@ -457,22 +463,28 @@ def run_terraform_command(
 
     command_text = " ".join(command)
     plugin_cache_dir = os.getenv("TF_PLUGIN_CACHE_DIR", "").strip()
-    if plugin_cache_dir:
-        Path(plugin_cache_dir).mkdir(parents=True, exist_ok=True)
-
+    # Never forward operator credentials, TF_CLI_ARGS, or the user's CLI config.
     env = {
-        **os.environ,
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(cwd),
+        "TF_CLI_CONFIG_FILE": str(cwd / "validation.tfrc"),
+        "CHECKPOINT_DISABLE": "1",
         "TF_IN_AUTOMATION": "1",
         "TF_INPUT": "0",
     }
 
     try:
+        if plugin_cache_dir:
+            cache = Path(plugin_cache_dir).resolve()
+            cache.mkdir(parents=True, exist_ok=True)
+            env["TF_PLUGIN_CACHE_DIR"] = str(cache)
         completed = subprocess.run(
             command,
             cwd=str(cwd),
             env=env,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout_seconds,
             check=False,
         )
@@ -490,8 +502,8 @@ def run_terraform_command(
             missing_binary=True,
         )
     except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
         return TerraformCommandResult(
             command=command_text,
             returncode=124,
@@ -501,29 +513,21 @@ def run_terraform_command(
             ).strip(),
             timed_out=True,
         )
+    except OSError as exc:
+        return TerraformCommandResult(command=command_text, returncode=126,
+                                      stderr=f"Terraform process setup failed: {exc.strerror}")
 
 
 def write_terraform_sandbox_files(sandbox_dir: Path, proposed_hcl: str) -> None:
-    """
-    Write generated HCL into an isolated validation sandbox.
-
-    A local backend is added unless the generated HCL already declares a backend.
-    This avoids accidentally initializing a remote backend during validation.
-    """
+    """Only install the official AWS provider. This is not OS-level isolation."""
 
     (sandbox_dir / "main.tf").write_text(proposed_hcl, encoding="utf-8")
 
-    if 'backend "' not in proposed_hcl:
-        (sandbox_dir / "backend.tf").write_text(
-            (
-                'terraform {\n'
-                '  backend "local" {\n'
-                '    path = "terraform.tfstate"\n'
-                "  }\n"
-                "}\n"
-            ),
-            encoding="utf-8",
-        )
+    (sandbox_dir / "validation.tfrc").write_text(
+        'provider_installation {\n  direct {\n'
+        '    include = ["registry.terraform.io/hashicorp/aws"]\n  }\n}\n',
+        encoding="utf-8",
+    )
 
 
 def result_to_log(result: TerraformCommandResult) -> str:
@@ -537,6 +541,22 @@ def result_to_log(result: TerraformCommandResult) -> str:
     )
 
 
+def prepared_provider_dir() -> Path:
+    """Materialize the signed, image-pinned provider once per Lambda worker."""
+    root = Path("/opt/initialized/.terraform")
+    cache = Path(tempfile.gettempdir()) / "driftguard-provider"
+    archive, = root.rglob("terraform-provider-aws_*.gz")
+    binary = cache / archive.relative_to(root).with_suffix("")
+    if not binary.is_file():
+        shutil.copytree(root, cache, ignore=shutil.ignore_patterns("*.gz"), dirs_exist_ok=True)
+        partial = binary.with_suffix(".partial")
+        with gzip.open(archive, "rb") as source, partial.open("wb") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+        partial.chmod(0o755)
+        partial.replace(binary)
+    return cache
+
+
 def validate_node(state: DriftGuardState) -> DriftGuardState:
     """
     Validate proposed_hcl with the real Terraform CLI in a temporary directory.
@@ -548,11 +568,14 @@ def validate_node(state: DriftGuardState) -> DriftGuardState:
     proposed_hcl = state.get("proposed_hcl", "").strip()
     correction_attempts = state.get("correction_attempts", 0)
 
-    if not proposed_hcl:
+    unsupported = re.search(r'\b(?:backend|module|provisioner)\s+"|\bcloud\s*\{', proposed_hcl)
+    if not proposed_hcl or unsupported:
         return {
             **state,
             "is_valid": False,
-            "validation_errors": "No proposed_hcl was generated.",
+            "validation_errors": ("Only standalone AWS configuration is supported. Remove "
+                                  "backend, cloud, module and provisioner blocks."
+                                  if unsupported else "No proposed_hcl was generated."),
             "validation_output": "",
             "validation_terminal_error": False,
             "correction_attempts": correction_attempts + 1,
@@ -572,11 +595,27 @@ def validate_node(state: DriftGuardState) -> DriftGuardState:
         sandbox_dir = Path(temp_dir)
         write_terraform_sandbox_files(sandbox_dir, proposed_hcl)
 
-        init_result = run_terraform_command(
-            ["terraform", "init", "-input=false", "-no-color"],
-            cwd=sandbox_dir,
-            timeout_seconds=init_timeout,
-        )
+        # Only exact, version-matched demo fixtures can reuse the immutable
+        # provider installation. Never run a registry install in the demo worker.
+        prepared = os.getenv("DRIFTGUARD_PREPARED_DEMO") == "1"
+        if prepared:
+            digest = hashlib.sha256(proposed_hcl.encode()).hexdigest()
+            prepared_dir = Path("/opt/fixtures") / digest
+            if not (prepared_dir / ".terraform.lock.hcl").is_file():
+                return {**state, "is_valid": False, "validation_terminal_error": True,
+                        "validation_errors": "No initialized fixture for this proposal."}
+            (sandbox_dir / ".terraform").symlink_to(prepared_provider_dir())
+            shutil.copyfile(prepared_dir / ".terraform.lock.hcl", sandbox_dir / ".terraform.lock.hcl")
+            init_result = TerraformCommandResult(
+                command="terraform init (image build)", returncode=0,
+                stdout="Reused the initialized provider and lock file for this exact fixture.",
+            )
+        else:
+            init_result = run_terraform_command(
+                ["terraform", "init", "-backend=false", "-get=false", "-input=false", "-no-color"],
+                cwd=sandbox_dir,
+                timeout_seconds=init_timeout,
+            )
 
         if not init_result.ok:
             errors = init_result.stderr.strip() or init_result.stdout.strip()
@@ -585,7 +624,7 @@ def validate_node(state: DriftGuardState) -> DriftGuardState:
                 "is_valid": False,
                 "validation_errors": errors,
                 "validation_output": result_to_log(init_result),
-                "validation_terminal_error": init_result.missing_binary or init_result.timed_out,
+                "validation_terminal_error": init_result.returncode in {124, 126, 127},
                 "terraform_init_stdout": init_result.stdout,
                 "terraform_init_stderr": init_result.stderr,
                 "correction_attempts": correction_attempts + 1,
@@ -597,7 +636,8 @@ def validate_node(state: DriftGuardState) -> DriftGuardState:
             timeout_seconds=validate_timeout,
         )
 
-        combined_output = f"{result_to_log(init_result)}\n\n{result_to_log(validate_result)}"
+        init_log = "Image build: " + init_result.stdout if prepared else result_to_log(init_result)
+        combined_output = f"{init_log}\n\n{result_to_log(validate_result)}"
 
         if validate_result.ok:
             return {
@@ -707,20 +747,20 @@ def github_config() -> Dict[str, str]:
             f"Missing required GitHub environment variables: {', '.join(missing)}"
         )
 
+    file_path = os.getenv("GITHUB_TERRAFORM_FILE_PATH", "main.tf")
+    if not re.fullmatch(r"(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.tf", file_path, re.ASCII):
+        raise DriftGuardConfigurationError("Use a new, relative .tf file path inside the repository.")
     return {
         **required,
         "GITHUB_BASE_BRANCH": os.getenv("GITHUB_BASE_BRANCH", "main"),
-        "GITHUB_TERRAFORM_FILE_PATH": os.getenv("GITHUB_TERRAFORM_FILE_PATH", "main.tf"),
+        "GITHUB_TERRAFORM_FILE_PATH": file_path,
         "GITHUB_BRANCH_PREFIX": os.getenv("GITHUB_BRANCH_PREFIX", "driftguard/remediate"),
     }
 
 
-def safe_branch_name(prefix: str, issue_description: str) -> str:
-    """Build a unique, GitHub-safe branch name from the drift issue."""
-
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", issue_description.lower()).strip("-")
-    slug = re.sub(r"-{2,}", "-", slug)[:48] or "aws-drift"
-    return f"{prefix}/{slug}-{uuid.uuid4().hex[:8]}".replace("//", "/")
+def safe_branch_name(prefix: str) -> str:
+    """Keep raw finding details out of branch names and webhook metadata."""
+    return f"{prefix.rstrip('/')}/{uuid.uuid4().hex[:12]}"
 
 
 def markdown_code_block(text: str, language: str = "text") -> str:
@@ -731,12 +771,14 @@ def markdown_code_block(text: str, language: str = "text") -> str:
 
 
 def build_pull_request_body(state: DriftGuardState) -> str:
-    """Create the monetization-layer PR body with impact, rationale, and validation proof."""
+    """Keep the validation boundary visible to the reviewer."""
 
     validate_output = state.get("terraform_validate_stdout") or state.get("validation_output", "")
     return "\n".join(
         [
             "## DriftGuard AI Remediation",
+            "",
+            "> Standalone proposal only. Check resource addresses, state and a Terraform plan before merging.",
             "",
             "### Impact Summary",
             "",
@@ -799,7 +841,10 @@ def pull_request_node(state: DriftGuardState) -> DriftGuardState:
 
     pr_body = build_pull_request_body(state)
 
-    if state.get("dry_run") or as_bool_env("DRIFTGUARD_DISABLE_PR_CREATION", default=False):
+    if not state.get("proposed_hcl", "").strip():
+        return {**state, "pr_error": "No Terraform proposal to publish."}
+
+    if state.get("dry_run", True) or as_bool_env("DRIFTGUARD_DISABLE_PR_CREATION", default=False):
         return {
             **state,
             "pr_preview_body": pr_body,
@@ -808,7 +853,7 @@ def pull_request_node(state: DriftGuardState) -> DriftGuardState:
 
     try:
         try:
-            from github import Github, GithubException
+            from github import Auth, Github, GithubException
         except ImportError as exc:
             return {
                 **state,
@@ -819,44 +864,34 @@ def pull_request_node(state: DriftGuardState) -> DriftGuardState:
             }
 
         config = github_config()
-        github_client = Github(config["GITHUB_TOKEN"])
+        github_client = Github(auth=Auth.Token(config["GITHUB_TOKEN"]), timeout=10)
         repo = github_client.get_repo(config["GITHUB_REPOSITORY"])
 
         base_branch = config["GITHUB_BASE_BRANCH"]
         base_ref = repo.get_git_ref(f"heads/{base_branch}")
-        branch_name = safe_branch_name(
-            config["GITHUB_BRANCH_PREFIX"],
-            state.get("issue_description", "aws-drift"),
-        )
-
-        repo.create_git_ref(ref=f"refs/heads/{branch_name}", sha=base_ref.object.sha)
-
+        branch_name = safe_branch_name(config["GITHUB_BRANCH_PREFIX"])
         file_path = config["GITHUB_TERRAFORM_FILE_PATH"]
-        commit_message = "DriftGuard AI Terraform remediation"
-        proposed_hcl = state.get("proposed_hcl", "")
 
+        # Check the same immutable revision we branch from. Never update a file
+        # from a standalone model response, even if the target changes later.
         try:
-            existing_file = repo.get_contents(file_path, ref=branch_name)
-            if isinstance(existing_file, list):
-                raise DriftGuardConfigurationError(
-                    f"Configured file path points to a directory: {file_path}"
-                )
-            repo.update_file(
-                path=file_path,
-                message=commit_message,
-                content=proposed_hcl,
-                sha=existing_file.sha,
-                branch=branch_name,
-            )
+            repo.get_contents(file_path, ref=base_ref.object.sha)
         except GithubException as exc:
             if exc.status != 404:
                 raise
-            repo.create_file(
-                path=file_path,
-                message=commit_message,
-                content=proposed_hcl,
-                branch=branch_name,
+        else:
+            raise DriftGuardConfigurationError(
+                "Target already exists. Choose a new GITHUB_TERRAFORM_FILE_PATH; no branch created."
             )
+
+        repo.create_git_ref(ref=f"refs/heads/{branch_name}", sha=base_ref.object.sha)
+        state = {**state, "pr_branch": branch_name}
+        repo.create_file(
+            path=file_path,
+            message="DriftGuard AI Terraform remediation",
+            content=state["proposed_hcl"],
+            branch=branch_name,
+        )
 
         title = f"DriftGuard AI remediation: {state.get('triage_category', 'AWS drift')}"
         pull_request = repo.create_pull(
@@ -864,6 +899,7 @@ def pull_request_node(state: DriftGuardState) -> DriftGuardState:
             body=pr_body,
             head=branch_name,
             base=base_branch,
+            draft=True,
         )
 
         return {
@@ -872,10 +908,10 @@ def pull_request_node(state: DriftGuardState) -> DriftGuardState:
             "pr_branch": branch_name,
             "pr_error": "",
         }
-    except (DriftGuardConfigurationError, GithubException) as exc:
+    except DriftGuardConfigurationError as exc:
         return {**state, "pr_error": str(exc)}
-    except Exception as exc:  # Defensive boundary for external API edge cases.
-        return {**state, "pr_error": f"Unexpected GitHub PR failure: {exc}"}
+    except Exception:
+        return {**state, "pr_error": "GitHub request failed. Check permissions and inspect any created branch before retrying."}
 
 
 def route_after_triage(state: DriftGuardState) -> Literal["impact_analyzer", "end"]:
@@ -932,8 +968,8 @@ def build_graph() -> Any:
             "end": END,
         },
     )
-    graph.add_edge("impact_analyzer", "remediate")
-    graph.add_edge("remediate", "validate")
+    graph.add_conditional_edges("impact_analyzer", lambda s: END if s.get("llm_error") else "remediate")
+    graph.add_conditional_edges("remediate", lambda s: END if s.get("terminal_error") else "validate")
     graph.add_conditional_edges(
         "validate",
         route_after_validation,
@@ -961,10 +997,12 @@ def run_driftguard(
     issue_description: str,
     aws_event: Optional[Dict[str, Any]] = None,
     max_correction_attempts: int = DEFAULT_MAX_CORRECTION_ATTEMPTS,
-    dry_run: bool = False,
+    dry_run: bool = True,
 ) -> DriftGuardState:
     """Convenience entry point for event handlers, CLIs, and tests."""
 
+    if not 1 <= max_correction_attempts <= 5:
+        raise ValueError("Maximum validation attempts must be between 1 and 5.")
     app = build_graph()
     return app.invoke(
         {
@@ -1091,12 +1129,18 @@ def format_run_summary(state: DriftGuardState) -> str:
         state.get("reason_for_fix", "No fix rationale generated.").strip(),
         "",
         "## Terraform Validation",
-        state.get("validation_errors") or "Terraform validation passed.",
+        state.get("validation_errors") or (
+            "Terraform validation passed." if state.get("is_valid") else "Terraform validation did not run."
+        ),
         "",
         "## Policy Check",
         state.get("policy_errors") or state.get("policy_output", "Policy check did not run."),
     ]
 
+    if state.get("proposed_hcl"):
+        sections.extend(["", "## Proposed Terraform", markdown_code_block(state["proposed_hcl"], "hcl")])
+    if state.get("pr_branch"):
+        sections.extend(["", "## GitHub branch", state["pr_branch"]])
     if state.get("pr_url"):
         sections.extend(["", "## Pull Request", state["pr_url"]])
     elif state.get("pr_preview_body"):
@@ -1120,7 +1164,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     input_group.add_argument("--event", type=Path, help="Path to a JSON drift event payload.")
     input_group.add_argument("--issue", help="Plain-English drift issue description.")
     parser.add_argument("--env-file", type=Path, default=Path(".env"), help="Optional env file.")
-    parser.add_argument("--dry-run", action="store_true", help="Render a PR preview without GitHub writes.")
+    publish = parser.add_mutually_exclusive_group()
+    publish.add_argument("--dry-run", action="store_true", default=True, help="Preview only (default).")
+    publish.add_argument("--create-pr", dest="dry_run", action="store_false",
+                         help="Create a new file and a draft GitHub PR after checks pass.")
     parser.add_argument(
         "--mock-llm",
         action="store_true",
@@ -1130,7 +1177,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-correction-attempts",
         type=int,
         default=DEFAULT_MAX_CORRECTION_ATTEMPTS,
-        help="Maximum validation/policy self-correction attempts.",
+        choices=range(1, 6),
+        help="Maximum validation attempts including the initial proposal.",
     )
     parser.add_argument("--json", action="store_true", help="Print the final state as JSON.")
     return parser

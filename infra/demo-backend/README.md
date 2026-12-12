@@ -7,13 +7,14 @@ This backend is designed for a near-zero-idle-cost public demo:
 - Lambda runs the fixed demo scenario through the real DriftGuard graph.
 - Terraform runs inside the Lambda container image.
 - DynamoDB stores compact run history with TTL.
-- Reserved concurrency, short timeouts, and an optional AWS Budget alert on spend.
+- Route throttling, two concurrent validation leases, a daily quota and optional budget alerts.
 
 The public API accepts only the three fixed scenarios: `s3`, `security-group`, and `rds`.
-It uses deterministic mock LLM output by default, then performs real `terraform init`
-and `terraform validate` in Lambda.
+It uses deterministic mock LLM output. The image build initializes the shared
+provider requirements. Lambda matches the exact HCL digest, unpacks the provider
+once per worker, reuses the lock file and runs a fresh `terraform validate` per job.
 
-The frontend labels unconfigured browser runs as simulated. A backend failure is shown
+The frontend shows recorded local runs when no endpoint is configured. A backend failure is shown
 as an error; simulation is a separate user choice, not an automatic successful fallback.
 Validation checks configuration consistency, not deployment safety. See the
 [architecture and data boundaries](../../docs/architecture.md).
@@ -21,7 +22,7 @@ Validation checks configuration consistency, not deployment safety. See the
 ## Prerequisites
 
 - AWS CLI authenticated to the account you want to use.
-- AWS SAM CLI.
+- A private ECR repository in the same region as Lambda.
 - Docker running locally.
 - A budget alert email address if you want the stack to create the `$5` monthly budget.
 
@@ -30,16 +31,21 @@ Validation checks configuration consistency, not deployment safety. See the
 From the repository root:
 
 ```bash
-sam build --template-file infra/demo-backend/template.yaml
-
-sam deploy \
+export AWS_DEFAULT_REGION=us-east-1
+REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+REPO=driftguard-demo-backend
+TAG="$(git rev-parse --short HEAD)"
+aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+docker build --platform linux/amd64 --provenance=false -f infra/demo-backend/Dockerfile -t "$REGISTRY/$REPO:$TAG" .
+docker push "$REGISTRY/$REPO:$TAG"
+DIGEST="$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" --query 'imageDetails[0].imageDigest' --output text)"
+aws cloudformation deploy --template-file infra/demo-backend/template.yaml \
   --stack-name driftguard-demo-backend \
-  --resolve-image-repos \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides \
+    DemoImageUri="$REGISTRY/$REPO@$DIGEST" \
     CorsAllowedOrigin=https://driftguard-ai.pages.dev \
-    BudgetEmail=you@example.com \
-    MonthlyBudgetLimit=5
+    ReservedConcurrency=0 LambdaMemorySize=3008 LambdaTimeoutSeconds=90
 ```
 
 Copy the `DemoApiUrl` output into [site/demo-config.js](../../site/demo-config.js):
@@ -57,14 +63,24 @@ wrangler pages deploy site --project-name driftguard-ai --branch main
 ## Test The API
 
 ```bash
-curl -sS "$DEMO_API_URL" \
+RUN_ID=$(curl -fsS "$DEMO_API_URL" \
   -H "content-type: application/json" \
-  -d '{"scenario":"security-group"}' | jq .
+  -d '{"scenario":"security-group","create_pr":false}' | jq -er .run_id)
+curl -fsS "$DEMO_API_URL" -H "content-type: application/json" \
+  -d "$(jq -nc --arg run_id "$RUN_ID" '{run_id:$run_id}')" | jq .
 ```
+
+The first request returns HTTP 202. Repeat **only the second request** every
+2.5 seconds while pending, up to two minutes. HTTP 200 can still mean blocked:
+inspect status, validation output and policy before trusting a preview. A result
+expires after ten minutes; database deletion is asynchronous.
 
 ## Optional Sandbox PR Creation
 
-Public browser runs are dry-run only. To allow admin-only sandbox PR creation:
+The public gateway rejects PR creation even with an admin key. The following
+only applies to a separately managed, private invocation of
+`lambda_function.handler`, not the public stack. Use a test repository with
+draft PR support and a new file path. Existing files block the run.
 
 1. Store an admin key:
 
@@ -86,30 +102,9 @@ Public browser runs are dry-run only. To allow admin-only sandbox PR creation:
      --overwrite
    ```
 
-3. Redeploy with sandbox repo parameters:
+3. On a **separate private test stack**, add `GitHubRepository=owner/test-repo GitHubBaseBranch=main GitHubTerraformFilePath=proposal.tf` to the deploy parameters. With an empty repository parameter the function has no SSM access. Never add an admin key to the frontend.
 
-   ```bash
-   sam deploy \
-     --stack-name driftguard-demo-backend \
-     --resolve-image-repos \
-     --capabilities CAPABILITY_IAM \
-     --parameter-overrides \
-       CorsAllowedOrigin=https://driftguard-ai.pages.dev \
-       BudgetEmail=you@example.com \
-       MonthlyBudgetLimit=5 \
-       GitHubRepository=owner/sandbox-terraform-repo \
-       GitHubBaseBranch=main \
-       GitHubTerraformFilePath=main.tf
-   ```
-
-4. Call the API with the admin key:
-
-   ```bash
-   curl -sS "$DEMO_API_URL" \
-     -H "content-type: application/json" \
-     -H "x-driftguard-demo-key: replace-with-long-random-value" \
-     -d '{"scenario":"s3","create_pr":true}' | jq .
-   ```
+4. Invoke that private handler with a fixed scenario, a boolean `create_pr: true` and the admin key in the `x-driftguard-demo-key` header. Never expose this handler through the public gateway.
 
 ## Cost Controls
 
@@ -117,15 +112,13 @@ Public browser runs are dry-run only. To allow admin-only sandbox PR creation:
 - API Gateway HTTP API has no meaningful idle cost.
 - DynamoDB is on-demand and stores compact records with TTL.
 - CloudWatch log retention is 3 days.
-- Lambda reserved concurrency defaults to `2`.
-- Lambda timeout defaults to `60` seconds.
+- API Gateway targets one request per second with a burst of three. Conditional DynamoDB leases allow two validation jobs and 100 attempts per UTC day. Leases expire after 130 seconds if a worker dies. Requests above capacity receive HTTP 429.
+- The example omits reserved concurrency for low-quota accounts. The template defaults to two reserved executions if the override is omitted. Worker leases limit validation work, not total Lambda invocations.
+- The gateway has a 15-second timeout. The worker has 90 seconds, including a 45-second Terraform deadline. Neither uses provisioned concurrency.
 - The optional budget sends alerts at 20%, 60%, and 100% of the `$5/month` default.
 
-Budget alerts do not enforce a spending ceiling. Traffic, container image storage,
-logs, and API requests can still incur charges. The template's default Lambda timeout
-is 60 seconds, while public HTTP requests can time out earlier; the frontend aborts
-after 35 seconds and lets the user retry. A client abort does not guarantee the Lambda
-execution stops immediately.
+Add `BudgetEmail=you@example.com MonthlyBudgetLimit=5` only if an additional account-level alert is needed. Budget alerts do not enforce a spending ceiling. Traffic, container image storage,
+logs, and API requests can still incur charges. Cancelling polling does not cancel a running worker.
 
 Avoid adding a VPC, NAT Gateway, RDS database, always-on ECS service, or load balancer to
 this demo path. Those are the common ways to break the idle-cost target.

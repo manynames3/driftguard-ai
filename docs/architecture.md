@@ -23,17 +23,20 @@ flowchart TB
   ssm["AWS SSM Parameter Store\nOptional admin key and GitHub token"]
   logs["CloudWatch Logs / optional AWS Budget\nOperational logs and spend alerts"]
   engineer -->|"Explore synthetic fixtures"| web
-  web -->|"Optional POST: scenario + create_pr=false"| api
-  api --> lambda
-  lambda -->|"Mock LLM responses; real init + validate"| tf
-  lambda -.->|"Optional write; 30-day TTL default"| records
+  tf -.->|"Local recording script bundles fixed-run evidence at build time"| web
+  web -->|"Start dry run or poll by ID"| api
+  api --> gateway["Dispatch and retrieval Lambda"]
+  gateway -->|"Invoke asynchronously"| lambda
+  gateway -->|"Admission, leases and polling"| records
+  lambda -->|"Fixed responses; real validate with preinitialized provider"| tf
+  lambda -->|"10-minute result and 30-day metadata"| records
   lambda -.-> logs
   engineer -.->|"Supplied event or issue"| cli
   cli -.->|"Redacted prompt content"| llm
   cli -.->|"init + validate"| tf
   cli -.->|"Validated, policy-gated PR"| github
-  lambda -.->|"Admin request only"| ssm
-  lambda -.->|"Optional admin-only sandbox PR"| github
+  privateHandler["Optional separate private handler"] -.->|"Admin request only"| ssm
+  privateHandler -.->|"Optional admin-only sandbox PR"| github
   web -->|"User submits public inquiry on GitHub"| github
   reviewer -->|"Review and merge using own CI / plan"| github
 ```
@@ -47,8 +50,10 @@ flowchart LR
   input["Supplied event or issue"] --> triage["Triage"]
   triage -->|"Remediation needed"| impact["Impact analysis"]
   triage -->|"No remediation / triage error"| endNode["End"]
-  impact --> remediate["Generate HCL"]
-  remediate --> validate["Terraform init + validate"]
+  impact -->|"Impact returned"| remediate["Generate HCL"]
+  impact -->|"Model failure"| endNode
+  remediate -->|"Model failure"| endNode
+  remediate --> validate["Terraform validation"]
   validate -->|"Valid"| policy["Built-in policy checks"]
   validate -->|"Retryable failure; budget remains"| remediate
   validate -->|"Terminal error / exhausted attempts"| endNode
@@ -62,8 +67,9 @@ flowchart LR
 - `demo_scenarios.py` is the authoritative source for the three synthetic scenarios. `scripts/export_demo_scenarios.py` generates `site/scenarios.js`; `--check` catches drift between Python and browser fixtures.
 - `site/demo-core.js` distinguishes simulation from actual API evidence, rejects incomplete or wrong-scenario responses, aborts slow requests, and blocks inconsistent PR-ready output after failed checks.
 - `site/demo.js` handles comparison, scenario deep links, view selection, loading, errors, reset/cancellation, copying evidence, and pilot inquiries. Rendering uses text nodes for backend content.
-- Browser mode never executes Terraform or policy checks. It labels the screen, validation evidence, and copied PR body as simulated. A failed backend request requires an explicit user choice before displaying simulation.
-- Lambda invokes the same graph with deterministic mock LLM responses. Terraform execution is real, even though generation is fixed. Public requests always use `create_pr: false`; the handler also protects optional sandbox PR creation with an admin key.
+- Browser mode replays local runs from `site/recordings.js`. The recording script verifies the exact HCL and impact for each scenario. Reports include the CLI version, execution date, HCL digest and command output. Simulation requires an explicit choice after failure.
+- Lambda invokes the graph with deterministic responses. The image build initializes shared provider requirements and indexes fixtures by HCL digest. A missing digest blocks validation. The provider is unpacked once per worker; each job uses its own temporary directory, lock file and fresh validation. No public PR credentials are configured.
+- The offline `driftguard-review` CLI reads Terraform plan JSON on stdin. It compares refresh drift against planned changes by exact address, without sending resource values to a model or hosted endpoint.
 
 ## Deployment Shape
 
@@ -71,22 +77,22 @@ flowchart LR
 | --- | --- | --- |
 | Frontend | Cloudflare Pages, static `site/` directory | `site/demo-config.js`; no frontend secrets |
 | API / worker | Optional SAM stack, API Gateway + Lambda image | `infra/demo-backend/template.yaml`, bundled Terraform |
-| Run metadata | Optional DynamoDB on-demand table | 30-day TTL by default; no browser retrieval endpoint |
+| Run metadata | DynamoDB on-demand | 10-minute synthetic results via run ID, 30-day compact metadata |
 | Admin credentials | Optional SSM parameters | Read server-side only for sandbox PR requests |
-| Observability | CloudWatch logs; optional AWS Budget alerts | 3-day log retention, concurrency default 2, Lambda timeout default 60s |
+| Observability | CloudWatch logs; optional AWS Budget alerts | 3-day logs, two validation leases, 100 attempts per UTC day, 90s worker timeout |
 | Live agent | User-controlled Python process | Model API key, Terraform, scoped GitHub configuration |
 
 The frontend works without the backend. No VPC, NAT gateway, database server, or provisioned compute is required. Budget alerts are notifications, **not a hard $5 spending cap**. Image storage, logs, requests, and traffic can incur charges.
 
 ## Data And Trust Boundaries
 
-1. Browser simulation displays synthetic fixture data locally. Pilot CTAs open GitHub's issue composer; they do not silently submit a form or store contact details.
-2. Configured backend runs submit only a fixed scenario name and the disabled PR flag. DynamoDB stores run IDs, timestamps, scenario, outcomes, and trimmed errors rather than full prompt/HCL content. TTL deletion is asynchronous.
+1. Browser recordings display synthetic fixture data locally. Pilot CTAs open GitHub's issue composer; they do not silently submit a form or store contact details.
+2. The gateway accepts a scenario and disabled PR flag, returning HTTP 202 and a random ID. Polling by that ID retrieves only the corresponding synthetic report until expiry. Compact metadata is separate. TTL deletion is asynchronous.
 3. Live agent prompts go to the configured LLM provider after pattern-based redaction. Redaction does not guarantee removal of all sensitive data.
-4. Terraform runs in a temporary directory with timeouts. This is filesystem separation, **not a hardened sandbox for arbitrary untrusted HCL**. Provider installation may use the network; the process inherits environment variables. Generated backend declarations also need careful review.
+4. Terraform runs with timeouts and an allowlisted environment. Backend initialization and module downloads are disabled. Only the official AWS provider is allowed for installation. This is **not a hardened sandbox**: filesystem and network access remain possible.
 5. Terraform validate checks configuration consistency, not the actual AWS baseline or safety of a deployment. The built-in policy scanner is narrow and pattern-based. A reviewer must inspect resource/state alignment, a plan, organization policies, and operational consequences.
-6. The live PR writer creates or replaces the configured file. It is not a repository-aware patch engine. Do not point it at a production file until you have evaluated the behavior in a sandbox.
+6. Writes are opt-in. The PR writer checks for a collision at the base commit before creating a branch, adds a new file and opens a draft. It cannot reconcile state or patch an existing module.
 
 ## Decisions And Verification
 
-See [ADRs](adrs/README.md) for the reasoning behind this shape and [verification notes](verification.md) for the latest checks. Tests cover the agent's failure gates, API authorization, frontend provenance and cancellation, and fixture consistency. Screenshots document an actual rendered browser simulation; they are not evidence of a deployed Lambda run.
+See [ADRs](adrs/README.md) for the reasoning behind this shape and [verification notes](verification.md) for the latest checks. Screenshots show a replay of a local run, not a deployed Lambda invocation.

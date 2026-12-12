@@ -25,9 +25,10 @@ dev = [
 
 [project.scripts]
 driftguard = "driftguard:main"
+driftguard-review = "plan_review:main"
 
 [tool.setuptools]
-py-modules = ["driftguard"]
+py-modules = ["driftguard", "demo_scenarios", "plan_review"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

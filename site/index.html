@@ -25,17 +25,17 @@
         <div class="page-width">
           <p class="eyebrow">For AWS platform &amp; cloud security teams</p>
           <h1 id="hero-heading">Turn risky AWS drift into<br class="desktop-break" /> review-ready Terraform PRs.</h1>
-          <p class="hero-copy">DriftGuard takes AWS drift events, drafts the Terraform fix, validates it in a sandbox, and packages the risk context your team needs before opening a GitHub PR.</p>
-          <div class="hero-actions"><a class="button primary" href="./demo.html">Run the online demo <span aria-hidden="true">&#8594;</span></a><a class="text-link" href="#access">Discuss a pilot <span aria-hidden="true">&#8599;</span></a></div>
+          <p class="hero-copy">Give DriftGuard an AWS drift finding. It drafts a Terraform fix, runs validation and packages the risk, cost context and check results for a GitHub draft PR. Your team reviews the plan and decides what ships.</p>
+          <div class="hero-actions"><a class="button primary" href="./demo.html">Explore the demo <span aria-hidden="true">&#8594;</span></a><a class="text-link" href="#access">Discuss a pilot <span aria-hidden="true">&#8599;</span></a></div>
           <ul class="assurances" aria-label="Safety boundaries"><li>Dry-run first</li><li>Validation before PR</li><li>No auto-apply</li></ul>
         </div>
       </section>
 
       <section id="proof" class="product-evidence" aria-labelledby="proof-heading">
         <div class="page-width">
-          <div class="evidence-heading"><div><p class="eyebrow">See the reviewer package</p><h2 id="proof-heading">A fix you can inspect. Evidence you can question.</h2></div><span class="mode-label">Sample fixtures / simulated checks</span></div>
-          <a class="product-screenshot" href="./demo.html?scenario=s3" aria-label="Open the S3 drift demo"><img src="./assets/demo-evidence.png" width="1440" height="900" fetchpriority="high" alt="DriftGuard demo showing the expected and observed S3 drift controls with explicitly simulated validation evidence." /></a>
-          <p class="caption">Actual demo interface, using the fixed S3 example. Browser checks are simulated. A configured Lambda endpoint runs real Terraform validation; neither mode applies infrastructure.</p>
+          <div class="evidence-heading"><div><p class="eyebrow">Inside a dry run</p><h2 id="proof-heading">Four S3 safeguards switched off. What goes in the PR?</h2></div><span class="mode-label">Synthetic event / recorded Terraform output</span></div>
+          <a class="product-screenshot" href="./demo.html?scenario=s3" aria-label="Open the S3 drift demo"><img src="./assets/demo-evidence.png" width="1440" height="900" fetchpriority="high" alt="S3 review showing four changed settings and recorded Terraform checks." /></a>
+          <p class="caption">Inspect the proposed settings, then download the HCL, validation transcript and draft PR text in one report. The demo uses fixed model responses, not a live model or your AWS account.</p>
         </div>
       </section>
 
@@ -51,7 +51,7 @@
       <section id="scenarios" class="section scenario-section" aria-labelledby="scenarios-heading">
         <div class="page-width"><div class="section-intro"><p class="eyebrow">Three places to start</p><h2 id="scenarios-heading">Security exposure. Unexpected capacity. The same review flow.</h2><p>The demo uses fixed examples, not a connection to your AWS account. Choose a scenario and inspect the proposed outcome.</p></div>
           <div class="scenario-grid">
-            <a class="scenario-item" href="./demo.html?scenario=s3"><span class="scenario-type">S3 / Security</span><h3>Public access enabled</h3><p>Public access controls drift from the private baseline. See explicit Terraform controls and the data exposure context.</p><span class="scenario-link">Explore S3 drift <span aria-hidden="true">&#8594;</span></span></a>
+            <a class="scenario-item" href="./demo.html?scenario=s3"><span class="scenario-type">S3 / Security</span><h3>Public access blocks disabled</h3><p>Review all four bucket settings and the access policies to check before deciding whether data was exposed.</p><span class="scenario-link">Explore S3 drift <span aria-hidden="true">&#8594;</span></span></a>
             <a class="scenario-item" href="./demo.html?scenario=security-group"><span class="scenario-type">EC2 / Network</span><h3>SSH open to the internet</h3><p>An admin rule changes to 0.0.0.0/0. Review a proposed return to the approved administrative CIDR.</p><span class="scenario-link">Explore network drift <span aria-hidden="true">&#8594;</span></span></a>
             <a class="scenario-item" href="./demo.html?scenario=rds"><span class="scenario-type">RDS / Cost</span><h3>Database resized outside IaC</h3><p>A larger instance class appears outside Terraform. Review the capacity change, cost assumptions, and rollback caveats.</p><span class="scenario-link">Explore RDS drift <span aria-hidden="true">&#8594;</span></span></a>
           </div>
@@ -63,7 +63,7 @@
         <dl class="trust-list">
           <div><dt>Nothing gets applied</dt><dd>The code has no Terraform apply path. Public demo requests also disable GitHub writes.</dd></div>
           <div><dt>Checks have a clear scope</dt><dd>Terraform validate checks configuration validity. Small built-in checks catch selected unsafe patterns; neither replaces a plan, your policy scanner, or code review.</dd></div>
-          <div><dt>Demo data stays synthetic</dt><dd>Browser simulation runs locally. With a backend configured, only the selected fixed scenario is submitted; compact run records may be retained for 30 days.</dd></div>
+          <div><dt>Demo data stays synthetic</dt><dd>Live checks send the scenario, dry-run flag and run ID. The report is available for 10 minutes. Compact records have a 30-day expiry. Recordings open locally.</dd></div>
           <div><dt>Live agent data needs care</dt><dd>Real LLM runs send redacted prompt content to OpenAI or Anthropic. Pattern-based redaction is not comprehensive DLP. Cost summaries are estimates, not billing calculations.</dd></div>
         </dl>
       </section>
@@ -80,17 +80,18 @@
 
       <section id="access" class="section page-width access-section" aria-labelledby="access-heading">
         <p class="eyebrow">A focused pilot</p><h2 id="access-heading">One drift class.<br />One sandbox. One reviewer.</h2><p>Start by agreeing on the drift, the expected Terraform baseline, and what the reviewer needs to decide. Evaluate a dry run before enabling any supervised GitHub writes.</p>
-        <div class="access-actions"><a class="button primary" data-pilot-link href="https://github.com/manynames3/driftguard-ai/issues/new?title=Pilot%20inquiry">Open a pilot inquiry <span aria-hidden="true">&#8599;</span></a><a class="text-link" href="./demo.html">Try a scenario first <span aria-hidden="true">&#8594;</span></a></div>
-        <p class="form-note">Opens a public GitHub issue draft. Sign-in is required; nothing is submitted until you publish it. Keep credentials and production details out of the inquiry. Follow-up happens in the issue. Self-serve signup and billing are not available.</p>
+        <div class="access-actions"><a class="button primary" data-pilot-link href="https://github.com/manynames3/driftguard-ai/issues/new?title=Pilot%20inquiry">Open a pilot inquiry <span aria-hidden="true">&#8599;</span></a><a class="text-link" href="./pilot-checklist.md" download>Download evaluation checklist (.md) <span aria-hidden="true">&#8595;</span></a></div>
+        <p class="form-note">The inquiry opens a public GitHub issue draft. Sign in and publish only non-sensitive details. Replies are public. Prefer to evaluate privately? The checklist stays with your team. No signup or payment required.</p>
       </section>
 
       <section class="section page-width faq-section" aria-labelledby="faq-heading"><div><p class="eyebrow">Before you connect anything</p><h2 id="faq-heading">A few practical questions.</h2></div><div class="faq-list">
         <details><summary>Who is DriftGuard for?</summary><p>AWS platform and cloud security engineers using Terraform and GitHub. The strongest fit is a team with recurring drift and an existing infrastructure review process.</p></details>
-        <details><summary>Does the demo run a real AI agent?</summary><p>The three scenarios use fixed responses. Browser mode simulates checks. If the optional Lambda endpoint is configured, it runs the LangGraph workflow with mock LLM responses and real Terraform validation. Live CLI runs can use OpenAI or Anthropic.</p></details>
+        <details><summary>Does the demo use a live model?</summary><p>No. Model responses are fixed. Run real validation to execute Terraform in AWS Lambda, or view a dated recording without starting a job. Live CLI runs can use OpenAI or Anthropic.</p></details>
         <details><summary>What setup is required for a pilot?</summary><p>The online demo needs no keys. Real agent runs need Python, Terraform, an approved LLM model and API key, and scoped GitHub access if PR creation is enabled. The proposed file must be reconciled with your existing Terraform and state.</p></details>
         <details><summary>Does it discover drift across my AWS accounts?</summary><p>No hosted discovery is provided today. The agent accepts a supplied event or issue description. The public demo only accepts its three fixed scenarios.</p></details>
+        <details><summary>What if Terraform already has the right settings?</summary><p>You may not need a code change. Review a plan against the existing state and use your normal reconciliation process. Do not add a second declaration for a resource you already manage.</p></details>
         <details><summary>What happens if validation fails?</summary><p>The agent can retry within a configured correction limit. Persistent failures block PR creation. The demo displays blocked results and returned errors; a failed backend request never becomes a simulated success without your choice.</p></details>
-        <details><summary>What is still missing for a paid rollout?</summary><p>Tenant authentication, private onboarding, production event ingestion, repository-aware patches, broader policy coverage, customer-accessible audit history, and billing. The current scope is a supervised evaluation.</p></details>
+        <details><summary>Will it overwrite an existing Terraform module?</summary><p>No. The CLI defaults to a preview. With explicit permission it can add a new file in a draft PR. It does not patch existing modules or reconcile Terraform state. Start with a test repository and review the plan.</p></details>
       </div></section>
     </main>
     <footer class="site-footer page-width"><a class="brand" href="./index.html">DriftGuard AI</a><div><a href="./demo.html">Demo</a><a href="https://github.com/manynames3/driftguard-ai">Source &amp; docs</a><a href="https://github.com/manynames3/driftguard-ai/blob/main/SECURITY.md">Security boundary</a></div><span>Review first. Apply through your own workflow.</span></footer>

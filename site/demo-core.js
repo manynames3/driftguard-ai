@@ -3,6 +3,7 @@
   "use strict";
   const scenarios = window.DRIFTGUARD_SCENARIOS;
   const previewMode = "browser-simulation";
+  const recordedMode = "recorded-terraform";
 
   function getScenario(key) {
     if (!Object.hasOwn(scenarios, key)) throw new Error("Unknown drift scenario.");
@@ -37,6 +38,47 @@
     };
   }
 
+  function recordedRun(key) {
+    const scenario = getScenario(key);
+    const archive = window.DRIFTGUARD_RECORDINGS;
+    const record = archive?.scenarios?.[key];
+    if (!record || record.hcl !== scenario.terraform_hcl.trim() ||
+        !record.preview?.includes(scenario.impact_summary) || !record.preview.includes(scenario.reason_for_fix) ||
+        !record.preview.includes(scenario.triage_reason) || !record.validation?.includes("terraform validate") ||
+        !record.policy || !archive.recorded_at || !archive.terraform_version) {
+      throw new Error("The recorded evidence is missing or does not match this fixture.");
+    }
+    const source = "Recorded local dry run / Terraform " + archive.terraform_version +
+      " / " + archive.recorded_at.slice(0, 10) + " UTC";
+    return {
+      mode: recordedMode, status: "recorded_preview", source, sha256: record.sha256,
+      scenario: { key, title: scenario.title },
+      triage: { category: scenario.triage_category, severity: scenario.severity, reason: scenario.triage_reason },
+      impact_summary: scenario.impact_summary,
+      terraform: { hcl: record.hcl, is_valid: true, validation_output: record.validation },
+      policy: { is_compliant: true, output: record.policy },
+      pull_request: { created: false, url: "", preview_body: "> " + source + ". Synthetic input. No PR created.\n\n" + record.preview },
+    };
+  }
+
+  function reviewReport(run) {
+    const fixture = getScenario(run.scenario.key);
+    const detail = fixture.aws_event.detail;
+    const changes = Object.keys(detail.expected).filter(k => detail.expected[k] !== detail.actual[k]);
+    return [
+      "# " + fixture.title,
+      run.source || (run.mode === previewMode ? "Simulation only. Terraform was not executed." : "Live validation / " + run.run_id),
+      "Synthetic event and fixed model responses. No PR or apply. Review resource addresses, state and a plan.",
+      "## Observed vs expected",
+      changes.map(k => "- " + k + ": " + detail.actual[k] + " -> " + detail.expected[k]).join("\n"),
+      "## Proposed main.tf" + (run.sha256 ? "\n\nSHA-256 of HCL (no trailing newline): " + run.sha256 : ""),
+      "~~~hcl\n" + run.terraform.hcl + "\n~~~",
+      "## Command output", "~~~text\n" + run.terraform.validation_output + "\n~~~",
+      "## Policy", run.policy.output,
+      "## PR preview", run.pull_request.preview_body,
+    ].join("\n\n");
+  }
+
   function parseBackendRun(payload, key) {
     // HTTP 200 alone is not evidence that validation or PR preparation succeeded.
     const valid = payload && payload.mode === "lambda-real-terraform-validate" &&
@@ -50,15 +92,17 @@
       typeof payload.pull_request?.preview_body === "string";
     if (!valid) throw new Error("The validation service returned an incomplete result.");
     const result = { ...payload, pull_request: { ...payload.pull_request } };
-    if (!payload.terraform.is_valid || !payload.policy.is_compliant) {
+    if (payload.pull_request.url || payload.pull_request.created !== false) {
+      throw new Error("The dry run returned an unexpected PR link or write status.");
+    }
+    if (payload.status !== "dry_run_ready" || !payload.terraform.is_valid || !payload.policy.is_compliant ||
+        payload.terraform.validation_errors || payload.policy.errors || payload.pull_request.error) {
       result.status = "blocked";
       result.pull_request = { ...result.pull_request, preview_body: "", url: "", created: false };
-    }
-    if (result.pull_request.url) {
-      const url = new URL(result.pull_request.url);
-      if (url.protocol !== "https:" || url.hostname !== "github.com") {
-        throw new Error("The validation service returned an unexpected PR link.");
-      }
+    } else if (!payload.terraform.validation_output.trim() || !payload.policy.output?.trim() ||
+               !payload.pull_request.preview_body.trim() ||
+               payload.terraform.hcl.trim() !== getScenario(key).terraform_hcl.trim()) {
+      throw new Error("The validation evidence is incomplete or does not match the expected Terraform.");
     }
     return result;
   }
@@ -74,7 +118,22 @@
     return url.href;
   }
 
-  async function requestRun(apiUrl, key, signal, timeoutMs = 35000) {
+  function waitForPoll(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
+      const stop = () => {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", stop);
+        resolve();
+      }, 2500);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+
+  async function requestRun(apiUrl, key, signal, timeoutMs = 120000, onPending = () => {}) {
     getScenario(key);
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -82,20 +141,41 @@
     const timer = setTimeout(cancel, timeoutMs);
     try {
       if (signal?.aborted) controller.abort();
-      const response = await window.fetch(apiUrl, {
+      const post = body => window.fetch(apiUrl, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario: key, create_pr: false }), signal: controller.signal,
+        body: JSON.stringify(body), signal: controller.signal,
       });
+      let response = await post({ scenario: key, create_pr: false });
+      let runId;
+      while (response.status === 202 || (runId && response.status === 429)) {
+        if (response.status === 202) {
+          const pending = await response.json();
+          if (pending.status !== "pending" || !/^[a-f0-9]{32}$/.test(pending.run_id) ||
+              (runId && pending.run_id !== runId)) {
+            throw new Error("Unexpected validation job identifier.");
+          }
+          runId = pending.run_id;
+          onPending();
+        }
+        await waitForPoll(controller.signal);
+        response = await post({ run_id: runId });
+      }
       if (!response.ok) {
-        if (response.status === 429) throw new Error("The validation service is busy. Try again shortly.");
+        if (response.status === 429) {
+          const body = await response.json().catch(() => ({}));
+          if (body.error?.startsWith("Daily validation limit")) throw new Error("Daily validation limit reached. Try after midnight UTC or view a recorded run.");
+          throw new Error("The validation service is busy. Try again shortly.");
+        }
         throw new Error(`The validation service returned HTTP ${response.status}.`);
       }
-      return parseBackendRun(await response.json(), key);
+      const result = parseBackendRun(await response.json(), key);
+      if (runId && result.run_id !== runId) throw new Error("Unexpected validation job identifier.");
+      return result;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
     }
   }
 
-  window.DriftGuardDemo = { getScenario, pilotUrl, simulatedRun, parseBackendRun, configuredApiUrl, requestRun, previewMode };
+  window.DriftGuardDemo = { getScenario, pilotUrl, simulatedRun, recordedRun, reviewReport, parseBackendRun, configuredApiUrl, requestRun, previewMode, recordedMode };
 })();

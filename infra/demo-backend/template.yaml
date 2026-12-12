@@ -3,6 +3,9 @@ Transform: AWS::Serverless-2016-10-31
 Description: Low-idle-cost DriftGuard AI demo backend with real Terraform validation.
 
 Parameters:
+  DemoImageUri:
+    Type: String
+    Description: Immutable private ECR image URI for the Lambda function.
   CorsAllowedOrigin:
     Type: String
     Default: https://driftguard-ai.pages.dev
@@ -15,16 +18,16 @@ Parameters:
     Description: Lambda memory in MB. Higher memory improves Terraform init speed during active runs.
   LambdaTimeoutSeconds:
     Type: Number
-    Default: 60
-    MinValue: 15
-    MaxValue: 120
+    Default: 90
+    MinValue: 60
+    MaxValue: 90
     Description: Hard timeout for a backend demo run.
   ReservedConcurrency:
     Type: Number
     Default: 2
-    MinValue: 1
+    MinValue: 0
     MaxValue: 5
-    Description: Caps concurrent demo runs to protect AWS and LLM spend.
+    Description: Set to 0 to omit the reservation on low-quota accounts.
   MonthlyBudgetLimit:
     Type: Number
     Default: 5
@@ -53,10 +56,12 @@ Parameters:
   GitHubTerraformFilePath:
     Type: String
     Default: main.tf
-    Description: File path to create or update for optional sandbox PR creation.
+    Description: New .tf file for optional sandbox draft PRs. Existing files block creation.
 
 Conditions:
   CreateBudget: !Not [!Equals [!Ref BudgetEmail, ""]]
+  ReserveCapacity: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+  EnableAdmin: !Not [!Equals [!Ref GitHubRepository, ""]]
 
 Globals:
   Function:
@@ -69,6 +74,9 @@ Resources:
   DemoHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 3
+        ThrottlingRateLimit: 1
       CorsConfiguration:
         AllowOrigins:
           - !Ref CorsAllowedOrigin
@@ -100,25 +108,63 @@ Resources:
     Properties:
       FunctionName: !Sub ${AWS::StackName}-api
       PackageType: Image
-      ReservedConcurrentExecutions: !Ref ReservedConcurrency
+      ImageUri: !Ref DemoImageUri
+      ImageConfig:
+        Command: [demo_gateway.validate_job]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 60
+      ReservedConcurrentExecutions: !If [ReserveCapacity, !Ref ReservedConcurrency, !Ref "AWS::NoValue"]
       EphemeralStorage:
-        Size: 1024
+        Size: 1536
       Environment:
         Variables:
           CORS_ALLOWED_ORIGIN: !Ref CorsAllowedOrigin
           RUNS_TABLE_NAME: !Ref DemoRunsTable
           RUN_RECORD_TTL_SECONDS: "2592000"
-          DEMO_ADMIN_KEY_PARAMETER_NAME: !Ref DemoAdminKeyParameterName
-          GITHUB_TOKEN_PARAMETER_NAME: !Ref GitHubTokenParameterName
+          DEMO_ADMIN_KEY_PARAMETER_NAME: !If [EnableAdmin, !Ref DemoAdminKeyParameterName, ""]
+          GITHUB_TOKEN_PARAMETER_NAME: !If [EnableAdmin, !Ref GitHubTokenParameterName, ""]
           GITHUB_REPOSITORY: !Ref GitHubRepository
           GITHUB_BASE_BRANCH: !Ref GitHubBaseBranch
           GITHUB_TERRAFORM_FILE_PATH: !Ref GitHubTerraformFilePath
           GITHUB_BRANCH_PREFIX: driftguard/demo
           DRIFTGUARD_MOCK_LLM: "true"
           DEMO_MAX_CORRECTION_ATTEMPTS: "1"
-          TERRAFORM_INIT_TIMEOUT_SECONDS: "45"
-          TERRAFORM_VALIDATE_TIMEOUT_SECONDS: "30"
-          TF_PLUGIN_CACHE_DIR: /tmp/terraform-plugin-cache
+          TERRAFORM_VALIDATE_TIMEOUT_SECONDS: "45"
+          DEMO_DAILY_LIMIT: "100"
+      Policies:
+        - Statement:
+            Effect: Allow
+            Action:
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+            Resource: !GetAtt DemoRunsTable.Arn
+        - !If
+          - EnableAdmin
+          - Statement:
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DemoAdminKeyParameterName}
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameterName}
+          - !Ref "AWS::NoValue"
+
+  DemoGateway:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-gateway
+      PackageType: Image
+      ImageUri: !Ref DemoImageUri
+      ImageConfig:
+        Command: [demo_gateway.gateway]
+      Timeout: 15
+      MemorySize: 512
+      Environment:
+        Variables:
+          CORS_ALLOWED_ORIGIN: !Ref CorsAllowedOrigin
+          RUNS_TABLE_NAME: !Ref DemoRunsTable
+          VALIDATOR_NAME: !Ref DemoFunction
+          DEMO_DAILY_LIMIT: "100"
       Events:
         DemoRun:
           Type: HttpApi
@@ -128,20 +174,18 @@ Resources:
             Method: POST
       Policies:
         - Statement:
-            Effect: Allow
-            Action:
-              - dynamodb:PutItem
-            Resource: !GetAtt DemoRunsTable.Arn
-        - Statement:
-            Effect: Allow
-            Action:
-              - ssm:GetParameter
-            Resource:
-              - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/driftguard/demo/*
-    Metadata:
-      DockerContext: ../..
-      Dockerfile: infra/demo-backend/Dockerfile
-      DockerTag: driftguard-demo-backend
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:GetItem]
+              Resource: !GetAtt DemoRunsTable.Arn
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt DemoFunction.Arn
+
+  GatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${DemoGateway}
+      RetentionInDays: 3
 
   DemoFunctionLogGroup:
     Type: AWS::Logs::LogGroup
